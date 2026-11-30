@@ -33,6 +33,7 @@ wtsapi32.WTSFreeMemory.argtypes = (ctypes.c_void_p,)
 _cache = [0.0, False]
 _handle = None
 on_missing = None  # appelé une fois si le service n'est pas installé
+on_change = None  # appelé avec True/False quand la session se verrouille / se déverrouille
 
 
 def session_locked():
@@ -53,7 +54,10 @@ def session_locked():
                 locked = level == 1 and flags == 0  # WTS_SESSIONSTATE_LOCK
         finally:
             wtsapi32.WTSFreeMemory(buf)
+    changed = _cache[0] != 0.0 and locked != _cache[1]
     _cache[0], _cache[1] = now, locked
+    if changed and on_change:
+        on_change(locked)
     return locked
 
 

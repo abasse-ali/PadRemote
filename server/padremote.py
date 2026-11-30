@@ -539,6 +539,9 @@ def main():
             "(Installer_deverrouillage.bat).")
 
     lockpipe.on_missing = missing_lock_service
+    lockpipe.on_change = lambda locked: log(
+        "Session verrouillée : clavier et souris relayés au service de déverrouillage." if locked
+        else "Session déverrouillée.")
 
     async def run():
         task = asyncio.current_task()

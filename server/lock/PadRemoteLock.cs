@@ -229,25 +229,62 @@ namespace PadRemoteLock
 
         static void InjectLoop()
         {
+            Log("Assistant démarré dans la session " + session + ".");
             foreach (var payload in queue.GetConsumingEnumerable())
             {
                 try
                 {
-                    if (!SessionLocked()) continue;
-                    if (!AttachToInputDesktop()) continue;
+                    if (!SessionLocked())
+                    {
+                        Log("Refusé : la session n'est pas verrouillée.");
+                        continue;
+                    }
+                    string desktop;
+                    int error;
+                    if (!AttachToInputDesktop(out desktop, out error))
+                    {
+                        Log("Refusé : bureau actif « " + desktop + " » (attendu : Winlogon), erreur " + error + ".");
+                        continue;
+                    }
+                    uint count = (uint)(payload.Length / InputSize);
+                    uint sent;
                     GCHandle handle = GCHandle.Alloc(payload, GCHandleType.Pinned);
                     try
                     {
-                        Native.SendInput((uint)(payload.Length / InputSize), handle.AddrOfPinnedObject(), InputSize);
+                        sent = Native.SendInput(count, handle.AddrOfPinnedObject(), InputSize);
                     }
                     finally
                     {
                         handle.Free();
                     }
+                    if (sent == count)
+                        Log("Écran de verrouillage : clavier/souris transmis.");
+                    else
+                        Log("SendInput a échoué (" + sent + "/" + count + ", erreur " + Marshal.GetLastWin32Error() + ").");
                 }
-                catch (Exception)
+                catch (Exception e)
                 {
+                    Log("Erreur : " + e.Message);
                 }
+            }
+        }
+
+        // Journal de diagnostic (dossier du service, modifiable seulement par le compte Système / les admins).
+        static readonly string LogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "lock.log");
+        static string lastLog = "";
+
+        static void Log(string message)
+        {
+            if (message == lastLog) return; // pas de répétition
+            lastLog = message;
+            try
+            {
+                var info = new FileInfo(LogPath);
+                if (info.Exists && info.Length > 256 * 1024) info.Delete();
+                File.AppendAllText(LogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + message + Environment.NewLine);
+            }
+            catch (Exception)
+            {
             }
         }
 
@@ -269,21 +306,29 @@ namespace PadRemoteLock
         }
 
         // Le fil d'injection doit être rattaché au bureau actif, qui doit être l'écran de verrouillage.
-        static bool AttachToInputDesktop()
+        static bool AttachToInputDesktop(out string name, out int error)
         {
+            name = "?";
+            error = 0;
             IntPtr desk = Native.OpenInputDesktop(0, false, Native.GENERIC_ALL);
-            if (desk == IntPtr.Zero) return false;
-            if (DesktopName(desk) != "Winlogon")
+            if (desk == IntPtr.Zero)
+            {
+                error = Marshal.GetLastWin32Error();
+                return false;
+            }
+            name = DesktopName(desk);
+            if (!string.Equals(name, "Winlogon", StringComparison.OrdinalIgnoreCase))
             {
                 Native.CloseDesktop(desk);
                 return false;
             }
             if (!Native.SetThreadDesktop(desk))
             {
+                error = Marshal.GetLastWin32Error();
                 Native.CloseDesktop(desk);
                 return false;
             }
-            if (currentDesktop != IntPtr.Zero) Native.CloseDesktop(currentDesktop);
+            if (currentDesktop != IntPtr.Zero && currentDesktop != desk) Native.CloseDesktop(currentDesktop);
             currentDesktop = desk;
             return true;
         }
@@ -368,7 +413,8 @@ namespace PadRemoteLock
             IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags,
             IntPtr environment, string currentDirectory, ref STARTUPINFO startupInfo, out PROCESS_INFORMATION info);
 
-        [DllImport("wtsapi32.dll", SetLastError = true)]
+        // Versions « W » (Unicode) explicites : sans cela .NET appelle la version ANSI.
+        [DllImport("wtsapi32.dll", SetLastError = true, EntryPoint = "WTSQuerySessionInformationW")]
         public static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int infoClass,
             out IntPtr buffer, out int bytes);
 
@@ -380,7 +426,7 @@ namespace PadRemoteLock
         [DllImport("user32.dll", SetLastError = true)] public static extern bool SetThreadDesktop(IntPtr desk);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool CloseDesktop(IntPtr desk);
 
-        [DllImport("user32.dll", SetLastError = true)]
+        [DllImport("user32.dll", SetLastError = true, EntryPoint = "GetUserObjectInformationW")]
         public static extern bool GetUserObjectInformation(IntPtr obj, int index, byte[] info, int length, out int needed);
 
         [DllImport("user32.dll", SetLastError = true)]
