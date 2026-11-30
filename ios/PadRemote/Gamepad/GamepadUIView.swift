@@ -154,6 +154,16 @@ final class GamepadUIView: UIView {
         fatalError("init(coder:) non pris en charge")
     }
 
+    // Plusieurs doigts en même temps : on désactive les gestes système d'iOS à 3 doigts
+    // (annuler, copier/coller) qui pouvaient interrompre la manette.
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { _ = becomeFirstResponder() }
+    }
+
     // MARK: - Disposition
 
     private func place(_ v: UIView, _ center: CGPoint, _ w: CGFloat, _ h: CGFloat) {

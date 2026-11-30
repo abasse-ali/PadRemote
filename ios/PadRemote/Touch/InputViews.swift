@@ -11,6 +11,8 @@ final class ScrollStripUIView: UIView {
     private var active: UITouch?
     private var lastY: CGFloat = 0
 
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
@@ -79,6 +81,8 @@ final class MouseButtonsUIView: UIView {
     private let right = MouseButtonsUIView.makeButton(title: "Droit")
     private var touchButton: [ObjectIdentifier: String] = [:]
     private var pressCount: [String: Int] = [:]
+
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -230,6 +234,9 @@ final class KeyInputView: UIView, UIKeyInput {
     var hasText: Bool { true } // pour que « effacer » soit toujours transmis
 
     override var canBecomeFirstResponder: Bool { true }
+
+    // Clavier ouvert : pas de gestes système à 3 doigts (ils coupaient les gestes du pavé).
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     func insertText(_ text: String) {
         onText?(text)

@@ -159,10 +159,12 @@ def detect_wol_macs():
         return []
     if isinstance(data, dict):
         data = [data]
-    # Cartes que Windows sait utiliser pour réveiller le PC (souvent : Ethernet oui, Wi-Fi non)
+    # Cartes capables de réveiller le PC. Sur les PC à veille moderne, le Wi-Fi y figure aussi : c'est
+    # Windows qui gère son réveil (pas de case à cocher), s'il reste connecté en veille.
     try:
-        wakers = subprocess.run(["powercfg", "/devicequery", "wake_programmable"], capture_output=True,
-                                text=True, timeout=15, creationflags=0x08000000).stdout.splitlines()
+        wakers = subprocess.run(["powercfg", "/devicequery", "wake_from_any"], capture_output=True,
+                                encoding="oem", errors="replace", timeout=15,
+                                creationflags=0x08000000).stdout.splitlines()
     except (OSError, subprocess.SubprocessError):
         wakers = []
     wakers = {w.strip().lower() for w in wakers if w.strip()}
@@ -188,8 +190,7 @@ def _load_wol_macs():
     WOL_MACS[:] = detect_wol_macs()
     log("Réveil à distance (Allumer le PC) : " + (
         "possible." if WOL_STATE["ok"] else
-        "impossible pour l'instant (aucune carte capable de réveiller le PC n'est connectée ; "
-        "sur la plupart des portables, il faut un câble Ethernet)."))
+        "impossible pour l'instant (aucune carte capable de réveiller le PC n'est connectée)."))
 
 
 def open_url(u):

@@ -15,6 +15,7 @@ final class TrackpadUIView: UIView {
     private struct Finger {
         var p: CGPoint
         var t: TimeInterval
+        let start: CGPoint
     }
 
     private enum Mode { case none, scroll, pinch }
@@ -32,8 +33,10 @@ final class TrackpadUIView: UIView {
     private var lastTap: CFTimeInterval = 0
     private var center0 = CGPoint.zero
     private var spread0: CGFloat = 0
-    private var acc: CGFloat = 0
+    private var acc = CGPoint.zero // déplacement net du centre des doigts avant de choisir défilement/zoom
     private var accSpread: CGFloat = 0
+    private var maxDisplacement: CGFloat = 0 // plus grand déplacement d'un doigt depuis sa pose
+    private var emitted = false // un défilement, un zoom ou un balayage a déjà été envoyé
     private var swipe = CGPoint.zero
     private var swipeFired = false
     private var zoomAcc: CGFloat = 0
@@ -46,6 +49,11 @@ final class TrackpadUIView: UIView {
         isMultipleTouchEnabled = true
         backgroundColor = .clear
     }
+
+    // Désactive les gestes système d'iOS à 3 doigts (annuler, copier/coller…) qui interrompaient
+    // les gestes du pavé : la vue devient « premier répondeur » quand on la touche.
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+    override var canBecomeFirstResponder: Bool { true }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) non pris en charge")
@@ -96,14 +104,24 @@ final class TrackpadUIView: UIView {
             swipe = .zero
             swipeFired = false
             zoomAcc = 0
-            acc = 0
+            acc = .zero
             accSpread = 0
+            maxDisplacement = 0
+            emitted = false
             candidate = (settings?.tapToClick ?? true) && now - lastTap < 0.3
             scroller.begin()
             if settings?.airMouse == true { air?.engaged = true }
+            // Hors saisie directe, le pavé devient premier répondeur : iOS n'y lance plus ses gestes à 3 doigts.
+            if client?.liveKeyboard != true && !isFirstResponder { _ = becomeFirstResponder() }
         }
         for t in touches {
-            fingers[ObjectIdentifier(t)] = Finger(p: t.location(in: self), t: t.timestamp)
+            let p = t.location(in: self)
+            fingers[ObjectIdentifier(t)] = Finger(p: p, t: t.timestamp, start: p)
+        }
+        if fingers.count > 1 {
+            mode = .none // un doigt de plus : on redécide (défilement, zoom…)
+            acc = .zero
+            accSpread = 0
         }
         maxFingers = max(maxFingers, fingers.count)
         resetReferences()
@@ -135,6 +153,7 @@ final class TrackpadUIView: UIView {
             f.p = p
             f.t = t.timestamp
             fingers[key] = f
+            maxDisplacement = max(maxDisplacement, hypot(p.x - f.start.x, p.y - f.start.y))
             hit = true
         }
         guard hit else { return }
@@ -180,13 +199,20 @@ final class TrackpadUIView: UIView {
         }
         longPress?.cancel()
         let now = CACurrentMediaTime()
-        let tapLimit = 0.28 + (maxFingers > 1 ? 0.08 : 0)
         let airMoved = (air?.engaged == true) && (air?.travel ?? 0) > 0.05
         air?.engaged = false
+        // Toucher : à un doigt, aucun glissement ; à plusieurs doigts, on tolère le petit glissement
+        // naturel quand on pose ou lève les doigts (22 points), tant que rien n'a défilé ni zoomé.
+        let isTap: Bool
+        if maxFingers == 1 {
+            isTap = !moved && now - t0 < 0.28
+        } else {
+            isTap = !emitted && maxDisplacement < 22 && now - t0 < 0.45
+        }
         if dragging || longPressDragging {
             client?.buttonUp("l")
             lastTap = 0
-        } else if !cancelled, settings?.tapToClick ?? true, !moved, !airMoved, now - t0 < tapLimit {
+        } else if !cancelled, settings?.tapToClick ?? true, isTap, !airMoved {
             let button = maxFingers == 1 ? "l" : (maxFingers == 2 ? "r" : "m")
             client?.click(button)
             Haptics.click()
@@ -218,27 +244,37 @@ final class TrackpadUIView: UIView {
         center0 = c
         spread0 = d
         if mode == .none {
-            acc += hypot(dcx, dcy)
+            // Déplacement NET du centre (les tremblements s'annulent) et écartement des doigts
+            acc.x += dcx
+            acc.y += dcy
             accSpread += dd
+            let net = hypot(acc.x, acc.y)
             let ad = abs(accSpread)
-            if ad > 24 && ad > acc * 1.2 {
-                mode = .pinch
+            if ad > 30 && ad > net * 1.6 {
+                mode = .pinch // l'écartement domine nettement : zoom
                 moved = true
-            } else if (acc > 12 && ad < acc * 0.8) || acc > 40 {
-                mode = .scroll
+                zoomAcc = accSpread
+            } else if net > 10 {
+                mode = .scroll // sinon dès 10 points : défilement, sans perdre le début du geste
                 moved = true
                 scroller.begin()
+                scroller.scroll(dx: Double(acc.x), dy: Double(acc.y))
+                emitted = true
             }
             return
         }
         if mode == .scroll {
             scroller.scroll(dx: Double(dcx), dy: Double(dcy))
+            emitted = true
         } else {
             zoomAcc += dd
             var steps = 0
             while zoomAcc >= 42 { steps += 1; zoomAcc -= 42 }
             while zoomAcc <= -42 { steps -= 1; zoomAcc += 42 }
-            client?.zoom(steps)
+            if steps != 0 {
+                client?.zoom(steps)
+                emitted = true
+            }
         }
     }
 
@@ -249,6 +285,7 @@ final class TrackpadUIView: UIView {
         center0 = c
         guard !swipeFired, hypot(swipe.x, swipe.y) >= 55 else { return }
         swipeFired = true
+        emitted = true
         moved = true
         Haptics.tap()
         if abs(swipe.y) > abs(swipe.x) {

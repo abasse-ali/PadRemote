@@ -104,7 +104,7 @@ struct SettingsTab: View {
             Section {
                 EmptyView()
             } footer: {
-                Text("PadRemote 2.2 · Bluetooth · le serveur doit tourner sur le PC (Demarrer_PadRemote.bat).")
+                Text("PadRemote 2.3 · Bluetooth · le serveur doit tourner sur le PC (Demarrer_PadRemote.bat).")
                     .frame(maxWidth: .infinity)
                     .multilineTextAlignment(.center)
             }

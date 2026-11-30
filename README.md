@@ -102,7 +102,8 @@ Windows isole volontairement l'écran de verrouillage : aucune application ordin
 - **Allumer le PC** :
   - si le PC est connecté, il rallume l'écran ;
   - sinon, il envoie un signal de réveil (Wake-on-LAN) **par le Wi-Fi**, car le Bluetooth du PC est coupé quand il dort. L'iPhone doit être sur le même réseau que le PC.
-- **Limite matérielle** : beaucoup de portables, dont le MSI Crosshair 16, ne peuvent être réveillés à distance que par leur carte **Ethernet**, avec un câble. Leur carte Wi-Fi ne le permet pas. Le serveur le détecte, et l'app prévient avant une mise en veille ou un arrêt. Pour pouvoir rallumer depuis l'iPhone, préférez **Éteindre l'écran** à la veille.
+- **Réveil par le Wi-Fi** (portables à « veille moderne ») : la carte Wi-Fi peut réveiller le PC si elle **reste connectée pendant la veille**. Sur batterie, Windows la coupe par défaut. Activer_reveil_wifi.bat règle « Connectivité réseau en veille » sur *Activer*, sur secteur et sur batterie (un peu plus de consommation en veille).
+- Depuis l'**arrêt complet** ou la **veille prolongée**, le Wi-Fi est éteint : seul un câble **Ethernet** permet le réveil. Le serveur détecte ce qui est possible, et l'app prévient avant une mise en veille ou un arrêt.
 - Avec un câble Ethernet : `Activer_reveil_wifi.bat` (validation administrateur) autorise le réveil par le paquet magique. Désactivez aussi le démarrage rapide de Windows pour un réveil depuis l'arrêt complet.
 - Sans l'autorisation spéciale *multicast* d'Apple (réservée aux comptes développeurs payants), l'iPhone envoie le signal directement à l'adresse du PC, ce qui fonctionne quand le PC est en veille.
 

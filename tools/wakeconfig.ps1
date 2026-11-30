@@ -22,6 +22,12 @@ foreach ($a in $adapters) {
     Write-Host '   autorise a reveiller le PC'
 }
 
+# Garder le Wi-Fi connecte pendant la veille (sinon, sur batterie, Windows le coupe et le PC ne peut plus etre reveille)
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_NONE CONNECTIVITYINSTANDBY 1
+powercfg /setacvalueindex SCHEME_CURRENT SUB_NONE CONNECTIVITYINSTANDBY 1
+powercfg /setactive SCHEME_CURRENT
+Write-Host 'Connectivite reseau en veille : activee (secteur et batterie).'
+
 Write-Host ''
 Write-Host 'Note : le reglage du pilote (motif reseau) est pris en compte au prochain redemarrage du PC.'
 Write-Host ''
