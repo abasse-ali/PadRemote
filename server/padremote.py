@@ -21,11 +21,17 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
 LOG_PATH = APP_DIR / "padremote.log"
-VERSION = "2.0"
+VERSION = "2.1"
 
-# pythonw.exe (démarrage automatique) n'a pas de console : on écrit dans un fichier.
-if sys.stdout is None or sys.stderr is None:
-    _log_file = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+# Journal : toujours dans padremote.log (1 Mo max), et aussi dans la console s'il y en a une.
+try:
+    if LOG_PATH.exists() and LOG_PATH.stat().st_size > 1_000_000:
+        LOG_PATH.replace(LOG_PATH.with_suffix(".old.log"))
+except OSError:
+    pass
+_log_file = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+_console = sys.stdout is not None and sys.stderr is not None
+if not _console:  # pythonw.exe : pas de console
     sys.stdout = sys.stderr = _log_file
 else:
     try:
@@ -34,6 +40,8 @@ else:
         pass
 
 import gamepad  # noqa: E402  (après la redirection des sorties)
+import lockpipe  # noqa: E402
+import tray as traymod  # noqa: E402
 import wininput  # noqa: E402
 
 try:
@@ -57,6 +65,8 @@ M_PAD, M_PAD_ON, M_PAD_OFF = 0x10, 0x11, 0x12
 M_AUTH_PIN, M_AUTH_TOKEN, M_PING = 0x20, 0x21, 0x30
 # Messages PC -> iPhone : [type][drapeaux : bit0 = suite][données]
 R_HELLO, R_AUTH_OK, R_AUTH_FAIL, R_RUMBLE, R_INFO, R_PONG, R_PCINFO = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87
+R_HEARTBEAT = 0x88  # toutes les 2 s : vérifie que l'app répond encore
+HEARTBEAT_EVERY = 2.0
 
 BUTTONS = {0: "l", 1: "r", 2: "m"}
 MOD_BITS = ((1, "ctrl"), (2, "alt"), (4, "shift"), (8, "win"))
@@ -64,12 +74,26 @@ MOD_BITS = ((1, "ctrl"), (2, "alt"), (4, "shift"), (8, "win"))
 CONFIG = {}
 HOSTNAME = socket.gethostname()
 WOL_MACS = []  # adresses MAC pour « Allumer le PC » (Ethernet en premier)
+TRAY = None
 _pin_failures = []
 _blocked_until = 0.0
 
 
 def log(msg):
-    print(time.strftime("[%H:%M:%S] ") + msg, flush=True)
+    line = time.strftime("[%H:%M:%S] ") + msg
+    try:
+        _log_file.write(time.strftime("%Y-%m-%d ") + line + "\n")
+    except (OSError, ValueError):
+        pass
+    if _console:
+        print(line, flush=True)
+
+
+def set_status(text, notify=None):
+    if TRAY:
+        TRAY.set_status(text)
+        if notify:
+            TRAY.notify("PadRemote", notify)
 
 
 # --------------------------------------------------------------------- config
@@ -184,6 +208,8 @@ class Session:
         self.url_buf = bytearray()
         self.last_rumble = (0, 0)
         self.fast_link = None  # à garder en vie : sinon Windows annule la demande
+        self.failed = False  # l'app ne répond plus (fermée, relancée, hors de portée)
+        self._write_errors = 0
         self.writes = asyncio.Queue()
         self.writer = loop.create_task(self._write_loop())
 
@@ -192,9 +218,13 @@ class Session:
         while True:
             data = await self.writes.get()
             try:
-                await self.client.write_gatt_char(RX_UUID, data, response=True)
+                await asyncio.wait_for(self.client.write_gatt_char(RX_UUID, data, response=True), 6)
+                self._write_errors = 0
             except (BleakError, OSError, asyncio.TimeoutError) as e:
-                log(f"Envoi Bluetooth impossible : {e}")
+                self._write_errors += 1
+                if self._write_errors >= 2 and not self.failed:
+                    self.failed = True
+                    log(f"L'app ne répond plus ({str(e) or 'délai dépassé'}).")
 
     def send(self, mtype, payload=b""):
         try:
@@ -387,12 +417,23 @@ async def run_session(device):
         await client.start_notify(TX_UUID, session.on_notify)
         session.send(R_HELLO, HOSTNAME.encode("utf-8")[:60])
         log(f"Lien Bluetooth établi avec {label} : authentification…")
-        deadline = loop.time() + 180
+        set_status("authentification de l'iPhone…")
+        deadline = loop.time() + 120
+        next_beat = loop.time() + HEARTBEAT_EVERY
+        was_authed = False
         while not gone.is_set():
             try:
-                await asyncio.wait_for(gone.wait(), 1.0)
+                await asyncio.wait_for(gone.wait(), 0.5)
             except asyncio.TimeoutError:
                 pass
+            if session.authed and not was_authed:
+                was_authed = True
+                set_status("iPhone connecté", notify="iPhone connecté")
+            if session.failed:
+                return "lost"
+            if loop.time() >= next_beat:
+                next_beat = loop.time() + HEARTBEAT_EVERY
+                session.send(R_HEARTBEAT)
             if not session.authed and loop.time() > deadline:
                 log("Aucune authentification : déconnexion.")
                 return "unauthenticated"
@@ -424,20 +465,17 @@ async def main_loop():
     asyncio.get_running_loop().set_exception_handler(_quiet_exceptions)
     threading.Thread(target=_load_wol_macs, name="wol", daemon=True).start()
     pad_ok = gamepad.available()
-    print()
-    print("  PadRemote " + VERSION + " - télécommande iPhone par Bluetooth")
-    print("  " + "-" * 52)
-    print(f"  PC : {HOSTNAME}")
-    print(f"  Code PIN d'appairage : {CONFIG['pin']}")
-    print("  Ouvrez l'app PadRemote sur l'iPhone, près du PC (Bluetooth activé).")
-    print("  Manette Xbox : " + ("prête" if pad_ok else "pilote ViGEmBus absent (manette désactivée)"))
-    print("  Laissez cette fenêtre ouverte. Ctrl+C pour arrêter.")
-    print()
+    log(f"PadRemote {VERSION} démarré. PC : {HOSTNAME}. Code PIN d'appairage : {CONFIG['pin']}.")
+    log("Manette Xbox : " + ("prête." if pad_ok else "pilote ViGEmBus absent (manette désactivée)."))
+    if _console:
+        print("  Le serveur tourne aussi en arrière-plan : icône PadRemote près de l'horloge.")
+        print("  Ctrl+C pour arrêter.\n")
     backoff = {}
     announced = False
     while True:
         if not announced:
             log("Recherche de l'iPhone…")
+            set_status("en attente de l'iPhone")
             announced = True
         now = time.time()
 
@@ -449,32 +487,77 @@ async def main_loop():
             device = await BleakScanner.find_device_by_filter(wanted, timeout=8.0, service_uuids=[SERVICE_UUID])
         except (BleakError, OSError) as e:
             log(f"Bluetooth indisponible ({e}). Vérifiez qu'il est activé. Nouvel essai dans 10 s.")
+            set_status("Bluetooth du PC indisponible")
+            announced = False
             await asyncio.sleep(10)
             continue
         if device is None:
             continue
         announced = False
         outcome = await run_session(device)
-        backoff[device.address] = time.time() + (30 if outcome == "unauthenticated" else 2)
+        backoff[device.address] = time.time() + (30 if outcome == "unauthenticated" else 1)
         await asyncio.sleep(0.5)
 
 
+def _already_running():
+    """Une seule instance du serveur à la fois (deux serveurs se disputeraient l'iPhone)."""
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    globals()["_mutex"] = kernel32.CreateMutexW(None, False, "Local\\PadRemoteServer")
+    return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+
+
 def main():
-    global CONFIG
+    global CONFIG, TRAY
     ap = argparse.ArgumentParser(description="PadRemote - serveur PC (Bluetooth)")
     ap.add_argument("--new-pin", action="store_true", help="nouveau code PIN (les iPhone devront être réappairés)")
+    ap.add_argument("--no-tray", action="store_true", help="sans icône près de l'horloge")
     ap.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)  # compatibilité
     args = ap.parse_args()
+
+    if _already_running():
+        log("PadRemote tourne déjà : nouvelle instance ignorée.")
+        if not _console:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(
+                None, "PadRemote tourne déjà.\n\nSon icône se trouve près de l'horloge (flèche ^).",
+                "PadRemote", 0x40)
+        return 0
 
     CONFIG = load_config(args.new_pin)
     save_config()
     if BleakScanner is None:
         log("Module Bluetooth « bleak » manquant : lancez Installer.bat (ou : pip install bleak).")
         return 1
+
+    def missing_lock_service():
+        log("Session verrouillée, mais le service de déverrouillage n'est pas installé "
+            "(Installer_deverrouillage.bat).")
+
+    lockpipe.on_missing = missing_lock_service
+
+    async def run():
+        task = asyncio.current_task()
+        loop = asyncio.get_running_loop()
+        global TRAY
+        if not args.no_tray:
+            TRAY = traymod.Tray(on_quit=lambda: loop.call_soon_threadsafe(task.cancel), log_path=LOG_PATH)
+            TRAY.pin = CONFIG["pin"]
+            if not TRAY.start():
+                TRAY = None
+        try:
+            await main_loop()
+        finally:
+            if TRAY:
+                TRAY.close()
+
     try:
-        asyncio.run(main_loop())
-    except KeyboardInterrupt:
-        log("Arrêt.")
+        asyncio.run(run())
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    log("Arrêt de PadRemote.")
     return 0
 
 

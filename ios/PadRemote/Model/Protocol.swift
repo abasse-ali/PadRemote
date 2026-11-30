@@ -35,6 +35,7 @@ enum Wire {
     static let info: UInt8 = 0x85
     static let pong: UInt8 = 0x86
     static let pcInfo: UInt8 = 0x87
+    static let heartbeat: UInt8 = 0x88 // toutes les 2 s : le PC vérifie que l'app répond
 
     static func buttonCode(_ b: String) -> UInt8 {
         switch b {

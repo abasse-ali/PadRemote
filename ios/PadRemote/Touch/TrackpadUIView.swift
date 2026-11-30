@@ -9,6 +9,8 @@ final class TrackpadUIView: UIView {
     weak var client: RemoteClient? { didSet { scroller.client = client } }
     var settings: AppSettings? { didSet { scroller.settings = settings } }
     var onFirstTouch: (() -> Void)?
+    /// Air Mouse : tant qu'un doigt est posé, les mouvements de l'iPhone déplacent le curseur.
+    var air: AirMouse?
 
     private struct Finger {
         var p: CGPoint
@@ -98,6 +100,7 @@ final class TrackpadUIView: UIView {
             accSpread = 0
             candidate = (settings?.tapToClick ?? true) && now - lastTap < 0.3
             scroller.begin()
+            if settings?.airMouse == true { air?.engaged = true }
         }
         for t in touches {
             fingers[ObjectIdentifier(t)] = Finger(p: t.location(in: self), t: t.timestamp)
@@ -178,10 +181,12 @@ final class TrackpadUIView: UIView {
         longPress?.cancel()
         let now = CACurrentMediaTime()
         let tapLimit = 0.28 + (maxFingers > 1 ? 0.08 : 0)
+        let airMoved = (air?.engaged == true) && (air?.travel ?? 0) > 0.05
+        air?.engaged = false
         if dragging || longPressDragging {
             client?.buttonUp("l")
             lastTap = 0
-        } else if !cancelled, settings?.tapToClick ?? true, !moved, now - t0 < tapLimit {
+        } else if !cancelled, settings?.tapToClick ?? true, !moved, !airMoved, now - t0 < tapLimit {
             let button = maxFingers == 1 ? "l" : (maxFingers == 2 ? "r" : "m")
             client?.click(button)
             Haptics.click()
@@ -298,12 +303,14 @@ final class TrackpadUIView: UIView {
 struct TrackpadView: UIViewRepresentable {
     let client: RemoteClient
     let settings: AppSettings
+    var air: AirMouse? = nil
     var onFirstTouch: () -> Void = {}
 
     func makeUIView(context: Context) -> TrackpadUIView {
         let v = TrackpadUIView()
         v.client = client
         v.settings = settings
+        v.air = air
         v.onFirstTouch = onFirstTouch
         return v
     }
@@ -311,5 +318,6 @@ struct TrackpadView: UIViewRepresentable {
     func updateUIView(_ v: TrackpadUIView, context: Context) {
         v.client = client
         v.settings = settings
+        v.air = air
     }
 }

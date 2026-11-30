@@ -58,6 +58,10 @@ final class AppSettings: ObservableObject {
     @Published var padGyroSens: Double { didSet { Self.store.set(padGyroSens, forKey: "padGyroSens") } }
     @Published var padVibration: Bool { didSet { Self.store.set(padVibration, forKey: "padVibration") } }
     @Published var padGyroInvert: Bool { didSet { Self.store.set(padGyroInvert, forKey: "padGyroInvert") } }
+    // Air Mouse
+    @Published var airMouse: Bool { didSet { Self.store.set(airMouse, forKey: "airMouse") } }
+    @Published var airSens: Double { didSet { Self.store.set(airSens, forKey: "airSens") } }
+    @Published var airAlways: Bool { didSet { Self.store.set(airAlways, forKey: "airAlways") } }
 
     init() {
         let d = Self.store
@@ -65,6 +69,7 @@ final class AppSettings: ObservableObject {
             "sens": 1.5, "accel": 0.6, "tap": true, "longpress": false, "scroll": 1.0,
             "natural": true, "smooth": true, "inertia": true, "strip": true, "haptic": true,
             "padGyro": false, "padGyroSens": 1.0, "padVibration": true, "padGyroInvert": false,
+            "airMouse": false, "airSens": 1.0, "airAlways": false,
         ])
         sens = d.double(forKey: "sens")
         accel = d.double(forKey: "accel")
@@ -80,6 +85,9 @@ final class AppSettings: ObservableObject {
         padGyroSens = d.double(forKey: "padGyroSens")
         padVibration = d.bool(forKey: "padVibration")
         padGyroInvert = d.bool(forKey: "padGyroInvert")
+        airMouse = d.bool(forKey: "airMouse")
+        airSens = d.double(forKey: "airSens")
+        airAlways = d.bool(forKey: "airAlways")
         Haptics.enabled = haptics
     }
 }

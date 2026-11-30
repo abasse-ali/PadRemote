@@ -4,18 +4,36 @@ struct MouseTab: View {
     @EnvironmentObject private var client: RemoteClient
     @EnvironmentObject private var settings: AppSettings
     @AppStorage("padUsed") private var padUsed = false
+    @State private var air = AirMouse()
 
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
-                TrackpadView(client: client, settings: settings, onFirstTouch: { padUsed = true })
+                TrackpadView(client: client, settings: settings, air: air, onFirstTouch: { padUsed = true })
                     .background(PadBackground())
                     .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Theme.line, lineWidth: 1))
                     .overlay(alignment: .bottomLeading) {
-                        if !padUsed && !client.liveKeyboard {
+                        if settings.airMouse && !client.liveKeyboard {
+                            AirHint(always: settings.airAlways).allowsHitTesting(false)
+                        } else if !padUsed && !client.liveKeyboard {
                             PadHint().allowsHitTesting(false)
                         }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        Button {
+                            Haptics.tap()
+                            settings.airMouse.toggle()
+                        } label: {
+                            Label("Air", systemImage: "scope")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .frame(height: 46)
+                                .background(Capsule().fill(settings.airMouse ? Theme.accent : Theme.surface3.opacity(0.9)))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 1))
+                        }
+                        .padding(10)
                     }
                     .overlay {
                         if client.status != .online {
@@ -62,7 +80,31 @@ struct MouseTab: View {
                 .opacity(0.01)
                 .allowsHitTesting(false)
         )
-        .onDisappear { client.liveKeyboard = false }
+        .onAppear { updateAir() }
+        .onChange(of: settings.airMouse) { _, _ in updateAir() }
+        .onDisappear {
+            client.liveKeyboard = false
+            air.stop()
+        }
+    }
+
+    private func updateAir() {
+        air.client = client
+        air.settings = settings
+        if settings.airMouse { air.start() } else { air.stop() }
+    }
+}
+
+struct AirHint: View {
+    let always: Bool
+
+    var body: some View {
+        Label(always ? "Air Mouse : pointez l’iPhone vers l’écran"
+                     : "Air Mouse : gardez le pouce sur le pavé et bougez l’iPhone",
+              systemImage: "scope")
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(.white.opacity(0.6))
+            .padding(18)
     }
 }
 

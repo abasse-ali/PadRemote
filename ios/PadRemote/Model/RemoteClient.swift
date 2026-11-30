@@ -41,6 +41,7 @@ final class RemoteClient: ObservableObject {
     private var lastOfflineToast = Date.distantPast
     private var toastItem: DispatchWorkItem?
     private var gamepadActive = false
+    private var lastReceived = Date()
 
     init() {
         showPairing = PCStore.load().isEmpty
@@ -169,6 +170,7 @@ final class RemoteClient: ObservableObject {
     private func received(_ id: UUID, _ raw: Data) {
         let bytes = [UInt8](raw)
         guard bytes.count >= 2 else { return }
+        if id == active { lastReceived = Date() }
         let type = bytes[0]
         let key = "\(id.uuidString)-\(type)"
         var payload = inbox[key] ?? Data()
@@ -201,6 +203,7 @@ final class RemoteClient: ObservableObject {
             nearby.removeAll { $0.id == id }
             serverName = activeName
             status = .online
+            lastReceived = Date()
             showPairing = false
             pinRequest = nil
             pinError = nil
@@ -235,6 +238,10 @@ final class RemoteClient: ObservableObject {
 
         case Wire.info:
             showToast(String(decoding: p, as: UTF8.self))
+
+        case Wire.heartbeat:
+            // Un PC déjà appairé est toujours là alors qu'on l'avait perdu : on se réauthentifie.
+            if active == nil && hellos[id] != nil { tryTokenAuth(id) }
 
         case Wire.pong:
             guard p.count >= 8 else { return }
@@ -293,6 +300,14 @@ final class RemoteClient: ObservableObject {
 
     private func ping() {
         guard status == .online, let id = active else { return }
+        if Date().timeIntervalSince(lastReceived) > 8 {
+            // Le PC ne donne plus signe de vie (serveur arrêté, hors de portée…) : on le recherche.
+            active = nil
+            endSession()
+            status = .waiting
+            link.setAdvertising(true)
+            return
+        }
         var d = Data([Wire.ping])
         d.appendLE(UInt64(ProcessInfo.processInfo.systemUptime * 1000))
         link.send(d, to: id)
@@ -450,6 +465,20 @@ final class RemoteClient: ObservableObject {
             key(s.lowercased()) // ex. Ctrl + C
         } else {
             text(s)
+        }
+    }
+
+    /// Écran de verrouillage : un clic fait apparaître le champ, puis on tape le code et Entrée.
+    /// Nécessite le service de déverrouillage sur le PC. Le code n'est jamais enregistré.
+    func unlock(_ secret: String) {
+        guard !secret.isEmpty else { return }
+        click("l")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            guard let self = self else { return }
+            self.text(secret)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.key("enter")
+            }
         }
     }
 

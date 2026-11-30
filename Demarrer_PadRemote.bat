@@ -1,18 +1,16 @@
 @echo off
-chcp 65001 >nul
-title PadRemote - serveur PC
+REM Lance PadRemote en arrière-plan (icône près de l'horloge, aucune fenêtre à garder ouverte).
 cd /d "%~dp0"
 
-set "PY="
-where py >nul 2>nul && set "PY=py -3"
-if not defined PY (
-    where python >nul 2>nul && set "PY=python"
+set "PYW="
+for /f "delims=" %%P in ('where pythonw 2^>nul ^| findstr /v /i "WindowsApps"') do if not defined PYW set "PYW=%%P"
+if not defined PYW (
+    where pyw >nul 2>nul && set "PYW=pyw"
 )
-if not defined PY (
+if not defined PYW (
     echo Python est introuvable. Installez-le depuis https://www.python.org/downloads/
     pause
     exit /b 1
 )
 
-%PY% "%~dp0server\padremote.py" %*
-if errorlevel 1 pause
+start "" "%PYW%" "%~dp0server\padremote.py" %*

@@ -1,6 +1,6 @@
-# Contient le code PIN : ne jamais publier
+﻿# Contient le code PIN : ne jamais publier
 server/config.json
-server/padremote.log
+server/*.log
 __pycache__/
 
 # Fichiers générés (projet Xcode, compilation, IPA)

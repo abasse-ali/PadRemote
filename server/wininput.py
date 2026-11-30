@@ -3,6 +3,8 @@ import ctypes
 import subprocess
 from ctypes import wintypes
 
+import lockpipe
+
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 
 INPUT_MOUSE = 0
@@ -107,6 +109,13 @@ BUTTONS = {
 def _send(inputs):
     if not inputs:
         return
+    if lockpipe.session_locked():
+        # Écran de verrouillage : seul le service PadRemoteLock peut y envoyer des événements
+        for start in range(0, len(inputs), 200):
+            chunk = inputs[start:start + 200]
+            if not lockpipe.send(bytes((INPUT * len(chunk))(*chunk))):
+                break
+        return
     for start in range(0, len(inputs), 200):
         chunk = inputs[start:start + 200]
         arr = (INPUT * len(chunk))(*chunk)
@@ -142,6 +151,18 @@ def _unicode_events(ch):
             i.ki = KEYBDINPUT(0, unit, KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0), 0, 0)
             out.append(i)
     return out
+
+
+def _char_key_events(ch):
+    """Le caractère sous forme de vraies touches (disposition du clavier), ou None."""
+    res = user32.VkKeyScanExW(ch, _foreground_layout())
+    if res == -1:
+        return None
+    vk = res & 0xFF
+    state = (res >> 8) & 0xFF
+    mods = [VK[name] for bit, name in ((1, "shift"), (2, "ctrl"), (4, "alt")) if state & bit]
+    return ([_vk_event(m) for m in mods] + [_vk_event(vk), _vk_event(vk, up=True)]
+            + [_vk_event(m, up=True) for m in reversed(mods)])
 
 
 def _foreground_layout():
@@ -262,13 +283,17 @@ class Controller:
     def text(self, s):
         ev = []
         s = s.replace("\r\n", "\n").replace("\r", "\n")
+        # Sur l'écran de verrouillage, de vraies touches (code PIN, mot de passe) passent mieux
+        # que les caractères Unicode.
+        as_keys = lockpipe.session_locked()
         for ch in s:
             if ch == "\n":
                 ev += [_vk_event(VK["enter"]), _vk_event(VK["enter"], up=True)]
             elif ch == "\t":
                 ev += [_vk_event(VK["tab"]), _vk_event(VK["tab"], up=True)]
             else:
-                ev += _unicode_events(ch)
+                keys = _char_key_events(ch) if as_keys else None
+                ev += keys if keys else _unicode_events(ch)
         _send(ev)
 
     def release_all(self):

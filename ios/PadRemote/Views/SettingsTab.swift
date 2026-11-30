@@ -42,6 +42,18 @@ struct SettingsTab: View {
                 }
             }
 
+            Section {
+                Toggle("Activer l’Air Mouse", isOn: $settings.airMouse)
+                SliderRow(title: "Sensibilité", value: $settings.airSens, range: 0.3...3, step: 0.1) {
+                    String(format: "%.1f×", $0)
+                }
+                Toggle("Toujours actif (sans garder le pouce posé)", isOn: $settings.airAlways)
+            } header: {
+                Text("Air Mouse")
+            } footer: {
+                Text("Pointez l’iPhone vers l’écran comme un pointeur laser : tournez-le à gauche ou à droite, inclinez-le vers le haut ou le bas.")
+            }
+
             Section("Manette Xbox") {
                 Toggle("Viser avec le gyroscope", isOn: $settings.padGyro)
                 SliderRow(title: "Sensibilité du gyroscope", value: $settings.padGyroSens, range: 0.3...3, step: 0.1) {
