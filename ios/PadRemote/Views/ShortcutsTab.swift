@@ -163,6 +163,10 @@ struct ShortcutsTab: View {
                 Button(p.title, role: .destructive) { client.power(p.action) }
             }
             Button("Annuler", role: .cancel) {}
+        } message: {
+            if let p = pendingPower, p.action == "sleep" || p.action == "shutdown" {
+                Text(powerWarning)
+            }
         }
         .alert("Déverrouiller le PC", isPresented: $askUnlock) {
             SecureField("Code PIN ou mot de passe Windows", text: $unlockCode)
@@ -173,6 +177,17 @@ struct ShortcutsTab: View {
             }
         } message: {
             Text("Le code est tapé sur l’écran de verrouillage du PC (service de déverrouillage requis). Il n’est pas enregistré.")
+        }
+    }
+
+    private var powerWarning: String {
+        switch client.wakeSupported {
+        case .some(false):
+            return "Ce PC ne pourra pas être rallumé depuis l’iPhone (sa carte Wi-Fi ne le permet pas) : il faudra le toucher, ou le brancher en Ethernet. Pour seulement éteindre l’écran, utilisez « Éteindre l’écran »."
+        case .some(true):
+            return "Pour le rallumer : « Allumer le PC », avec l’iPhone sur le même réseau que lui."
+        case .none:
+            return "Le réveil à distance dépend du PC (souvent seulement avec un câble Ethernet)."
         }
     }
 

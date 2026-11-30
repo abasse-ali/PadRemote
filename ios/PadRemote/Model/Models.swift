@@ -7,6 +7,8 @@ struct SavedPC: Codable, Equatable, Identifiable {
     /// Adresses MAC et IP du PC, pour « Allumer le PC » (réveil par le Wi-Fi).
     var macs: [String]? = nil
     var ips: [String]? = nil
+    /// false : aucune carte réseau du PC ne sait le réveiller (fréquent en Wi-Fi sur les portables).
+    var wolOK: Bool? = nil
 
     var id: String { name }
     var displayName: String { name.isEmpty ? "PC" : name }

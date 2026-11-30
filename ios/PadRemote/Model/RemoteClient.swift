@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -42,6 +43,8 @@ final class RemoteClient: ObservableObject {
     private var toastItem: DispatchWorkItem?
     private var gamepadActive = false
     private var lastReceived = Date()
+    private let wifiMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private var onWifi = true
 
     init() {
         showPairing = PCStore.load().isEmpty
@@ -49,6 +52,11 @@ final class RemoteClient: ObservableObject {
         link.onUnsubscribe = { [weak self] id in self?.centralGone(id) }
         link.onWrite = { [weak self] id, data in self?.received(id, data) }
         ticker = Ticker { [weak self] in self?.tick() ?? false }
+        wifiMonitor.pathUpdateHandler = { [weak self] path in
+            let connected = path.status == .satisfied
+            DispatchQueue.main.async { self?.onWifi = connected }
+        }
+        wifiMonitor.start(queue: DispatchQueue.global(qos: .utility))
     }
 
     // MARK: - PC courant
@@ -257,6 +265,7 @@ final class RemoteClient: ObservableObject {
             if let i = saved.firstIndex(where: { $0.name == activeName }) {
                 if let macs = obj["macs"] as? [String], !macs.isEmpty { saved[i].macs = macs }
                 if let ips = obj["ips"] as? [String], !ips.isEmpty { saved[i].ips = ips }
+                if let wolOK = obj["wol_ok"] as? Bool { saved[i].wolOK = wolOK }
                 PCStore.save(saved)
             }
 
@@ -356,7 +365,7 @@ final class RemoteClient: ObservableObject {
         toastItem?.cancel()
         let item = DispatchWorkItem { [weak self] in self?.toast = nil }
         toastItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(2.0, Double(text.count) / 16), execute: item)
     }
 
     // Les déplacements, la molette et la manette sont regroupés et envoyés à chaque image (60/120 Hz).
@@ -562,9 +571,23 @@ final class RemoteClient: ObservableObject {
 
     var canWake: Bool { !(currentPC?.macs ?? []).isEmpty }
 
+    /// Le PC peut-il être réveillé à distance ? (nil : inconnu)
+    var wakeSupported: Bool? { currentPC?.wolOK }
+
     func wake(_ pc: SavedPC? = nil) {
+        // PC connecté (écran éteint par PadRemote) : on rallume l'écran par le Bluetooth.
+        if status == .online && (pc == nil || pc?.name == activeName) {
+            power("display_on")
+            Haptics.click()
+            showToast("Écran du PC rallumé")
+            return
+        }
         guard let pc = pc ?? currentPC, let macs = pc.macs, !macs.isEmpty else {
             showToast("Connectez-vous une fois au PC allumé pour activer « Allumer le PC ».")
+            return
+        }
+        guard onWifi else {
+            showToast("Le PC est hors de portée. Pour le réveiller, connectez l’iPhone au même Wi-Fi que lui.")
             return
         }
         var hosts: [String?] = (pc.ips ?? []).map { $0 }
@@ -576,7 +599,11 @@ final class RemoteClient: ObservableObject {
             }
         }
         Haptics.click()
-        showToast("Signal de réveil envoyé à \(pc.displayName) (Wi-Fi)")
+        if pc.wolOK == false {
+            showToast("Signal envoyé, mais \(pc.displayName) ne peut être réveillé qu’avec un câble Ethernet (sa carte Wi-Fi ne le permet pas). Sinon, touchez le PC.")
+        } else {
+            showToast("Signal de réveil envoyé à \(pc.displayName) (Wi-Fi)")
+        }
     }
 }
 

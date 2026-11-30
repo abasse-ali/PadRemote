@@ -41,6 +41,7 @@ else:
 
 import gamepad  # noqa: E402  (après la redirection des sorties)
 import lockpipe  # noqa: E402
+import screen  # noqa: E402
 import tray as traymod  # noqa: E402
 import wininput  # noqa: E402
 
@@ -75,6 +76,7 @@ CONFIG = {}
 HOSTNAME = socket.gethostname()
 WOL_MACS = []  # adresses MAC pour « Allumer le PC » (Ethernet en premier)
 TRAY = None
+BLACKOUT = None  # écran noir (« Éteindre l'écran »)
 _pin_failures = []
 _blocked_until = 0.0
 
@@ -144,7 +146,7 @@ def detect_wol_macs():
     script = (
         "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
         "Get-NetAdapter -Physical | Where-Object { $_.MacAddress } | "
-        "Select-Object InterfaceDescription, MacAddress, PhysicalMediaType | ConvertTo-Json -Compress"
+        "Select-Object InterfaceDescription, MacAddress, PhysicalMediaType, Status | ConvertTo-Json -Compress"
     )
     try:
         out = subprocess.run(
@@ -157,6 +159,13 @@ def detect_wol_macs():
         return []
     if isinstance(data, dict):
         data = [data]
+    # Cartes que Windows sait utiliser pour réveiller le PC (souvent : Ethernet oui, Wi-Fi non)
+    try:
+        wakers = subprocess.run(["powercfg", "/devicequery", "wake_programmable"], capture_output=True,
+                                text=True, timeout=15, creationflags=0x08000000).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        wakers = []
+    wakers = {w.strip().lower() for w in wakers if w.strip()}
     wired, wifi = [], []
     for adapter in data if isinstance(data, list) else []:
         desc = str(adapter.get("InterfaceDescription", ""))
@@ -166,11 +175,21 @@ def detect_wol_macs():
         if re.search(r"apple|ndis|bluetooth|virtual|vpn|tap-|hyper-v|vmware|virtualbox", desc, re.I):
             continue
         (wifi if "802.11" in str(adapter.get("PhysicalMediaType", "")) else wired).append(mac)
+        # « Status » vaut « Up » ou 2 selon la version de PowerShell
+        if desc.lower() in wakers and str(adapter.get("Status", "")).lower() in ("up", "2"):
+            WOL_STATE["ok"] = True
     return wired + wifi
+
+
+WOL_STATE = {"ok": False}  # True si une carte capable de réveiller le PC est connectée
 
 
 def _load_wol_macs():
     WOL_MACS[:] = detect_wol_macs()
+    log("Réveil à distance (Allumer le PC) : " + (
+        "possible." if WOL_STATE["ok"] else
+        "impossible pour l'instant (aucune carte capable de réveiller le PC n'est connectée ; "
+        "sur la plupart des portables, il faut un câble Ethernet)."))
 
 
 def open_url(u):
@@ -355,12 +374,21 @@ class Session:
             "name": HOSTNAME, "v": VERSION,
             "power": bool(CONFIG.get("allow_power", True)),
             "gamepad": gamepad.available(),
-            "macs": list(WOL_MACS), "ips": lan_ips(),
+            "macs": list(WOL_MACS), "ips": lan_ips(), "wol_ok": WOL_STATE["ok"],
         }
         self.send(R_PCINFO, json.dumps(info).encode("utf-8"))
 
     # ------------------------------------------------------------- actions
     def power(self, action):
+        # Écran : pas de vraie extinction (elle mettrait le PC en veille, hors de portée de l'iPhone)
+        if action == "display_off":
+            BLACKOUT.start()
+            return
+        if action == "display_on":
+            BLACKOUT.stop()
+            self.ctrl.move(1, 0)  # réveille aussi un écran mis en veille par Windows
+            self.ctrl.move(-1, 0)
+            return
         if not CONFIG.get("allow_power", True):
             self.info("Actions d'alimentation désactivées sur le PC.")
             return
@@ -538,6 +566,8 @@ def main():
         log("Session verrouillée, mais le service de déverrouillage n'est pas installé "
             "(Installer_deverrouillage.bat).")
 
+    global BLACKOUT
+    BLACKOUT = screen.Blackout(log=log)
     lockpipe.on_missing = missing_lock_service
     lockpipe.on_change = lambda locked: log(
         "Session verrouillée : clavier et souris relayés au service de déverrouillage." if locked

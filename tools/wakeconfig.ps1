@@ -1,0 +1,29 @@
+# Autorise le reveil du PC par le paquet magique (Wake-on-LAN) sur les cartes Wi-Fi et Ethernet.
+# Le reveil sur "motif reseau" est desactive : seul le paquet magique de PadRemote reveille le PC.
+# Doit etre lance en administrateur (Activer_reveil_wifi.bat s'en charge).
+
+$ErrorActionPreference = 'Continue'
+$adapters = Get-NetAdapter -Physical | Where-Object {
+    $_.PhysicalMediaType -match '802\.11|802\.3' -and $_.InterfaceDescription -notmatch 'Apple|NDIS|Bluetooth|Virtual'
+}
+
+foreach ($a in $adapters) {
+    Write-Host "== $($a.Name) ($($a.InterfaceDescription))"
+    $props = Get-NetAdapterAdvancedProperty -Name $a.Name -ErrorAction SilentlyContinue
+    if ($props | Where-Object RegistryKeyword -eq '*WakeOnMagicPacket') {
+        Set-NetAdapterAdvancedProperty -Name $a.Name -RegistryKeyword '*WakeOnMagicPacket' -RegistryValue 1 -NoRestart -ErrorAction SilentlyContinue
+        Write-Host '   paquet magique : autorise'
+    }
+    if ($props | Where-Object RegistryKeyword -eq '*WakeOnPattern') {
+        Set-NetAdapterAdvancedProperty -Name $a.Name -RegistryKeyword '*WakeOnPattern' -RegistryValue 0 -NoRestart -ErrorAction SilentlyContinue
+        Write-Host '   reveil sur motif reseau : desactive (evite les reveils intempestifs)'
+    }
+    powercfg /deviceenablewake "$($a.InterfaceDescription)" 2>&1 | Out-Null
+    Write-Host '   autorise a reveiller le PC'
+}
+
+Write-Host ''
+Write-Host 'Note : le reglage du pilote (motif reseau) est pris en compte au prochain redemarrage du PC.'
+Write-Host ''
+Write-Host 'Appareils autorises a reveiller le PC :'
+powercfg /devicequery wake_armed

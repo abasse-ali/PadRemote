@@ -96,15 +96,15 @@ Windows isole volontairement l'écran de verrouillage : aucune application ordin
 - **Gyroscope** (bouton en haut) : la rotation de l'iPhone pilote le stick droit, pour viser.
 - **Vibrations** : quand le jeu fait vibrer la manette, l'iPhone vibre.
 
-## Allumer le PC à distance
+## Allumer le PC et éteindre l'écran
 
-Le Bluetooth ne peut pas allumer un PC éteint. **Allumer le PC** envoie donc un signal Wake-on-LAN par le **Wi-Fi** :
-
-- l'iPhone doit être sur le même réseau que le PC ;
-- le PC doit être relié par câble Ethernet, sur secteur ;
-- le Wake-on-LAN doit être activé sur la carte réseau, et le démarrage rapide de Windows désactivé.
-
-Sans l'autorisation spéciale *multicast* d'Apple (réservée aux comptes développeurs payants), cela fonctionne surtout quand le PC est **en veille**.
+- **Éteindre l'écran** (Raccourcis → Alimentation) affiche un **écran noir** et met la luminosité au minimum, mais **garde le PC éveillé**. Sur les portables récents (« veille moderne »), éteindre vraiment l'écran endormirait le PC, et Windows suspendrait alors PadRemote. Ici, le moindre geste sur l'iPhone, **Allumer le PC**, ou la souris et le clavier du PC rallument l'écran. Au bout d'une heure, le PC reprend son comportement normal.
+- **Allumer le PC** :
+  - si le PC est connecté, il rallume l'écran ;
+  - sinon, il envoie un signal de réveil (Wake-on-LAN) **par le Wi-Fi**, car le Bluetooth du PC est coupé quand il dort. L'iPhone doit être sur le même réseau que le PC.
+- **Limite matérielle** : beaucoup de portables, dont le MSI Crosshair 16, ne peuvent être réveillés à distance que par leur carte **Ethernet**, avec un câble. Leur carte Wi-Fi ne le permet pas. Le serveur le détecte, et l'app prévient avant une mise en veille ou un arrêt. Pour pouvoir rallumer depuis l'iPhone, préférez **Éteindre l'écran** à la veille.
+- Avec un câble Ethernet : `Activer_reveil_wifi.bat` (validation administrateur) autorise le réveil par le paquet magique. Désactivez aussi le démarrage rapide de Windows pour un réveil depuis l'arrêt complet.
+- Sans l'autorisation spéciale *multicast* d'Apple (réservée aux comptes développeurs payants), l'iPhone envoie le signal directement à l'adresse du PC, ce qui fonctionne quand le PC est en veille.
 
 ## Dépannage
 
