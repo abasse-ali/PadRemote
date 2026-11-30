@@ -30,11 +30,25 @@ struct SettingsTab: View {
     var body: some View {
         Form {
             Section("Connexion") {
-                LabeledContent("PC", value: client.serverName.isEmpty ? "—" : client.serverName)
-                LabeledContent("Adresse", value: client.target.map { "\($0.host):\($0.port)" } ?? "—")
+                LabeledContent("PC", value: client.currentName)
+                LabeledContent("Liaison", value: client.status == .online ? "Bluetooth" : "Non connecté")
                 LabeledContent("Latence", value: client.latency.map { "\($0) ms" } ?? "—")
-                Button("Changer de PC") { client.disconnect() }
-                Button("Oublier le code PIN", role: .destructive) { confirmForget = true }
+                Button("Appairer un autre PC") {
+                    client.showSettings = false
+                    client.startPairing()
+                }
+                if client.currentPC != nil {
+                    Button("Oublier ce PC", role: .destructive) { confirmForget = true }
+                }
+            }
+
+            Section("Manette Xbox") {
+                Toggle("Viser avec le gyroscope", isOn: $settings.padGyro)
+                SliderRow(title: "Sensibilité du gyroscope", value: $settings.padGyroSens, range: 0.3...3, step: 0.1) {
+                    String(format: "%.1f×", $0)
+                }
+                Toggle("Inverser haut / bas (gyroscope)", isOn: $settings.padGyroInvert)
+                Toggle("Vibrations (retour de force du jeu)", isOn: $settings.padVibration)
             }
 
             Section("Pavé tactile") {
@@ -78,14 +92,20 @@ struct SettingsTab: View {
             Section {
                 EmptyView()
             } footer: {
-                Text("PadRemote 1.0 · le serveur doit tourner sur le PC (Demarrer_PadRemote.bat).")
+                Text("PadRemote 2.0 · Bluetooth · le serveur doit tourner sur le PC (Demarrer_PadRemote.bat).")
                     .frame(maxWidth: .infinity)
                     .multilineTextAlignment(.center)
             }
         }
         .scrollContentBackground(.hidden)
-        .confirmationDialog("Oublier le code PIN de ce PC ?", isPresented: $confirmForget, titleVisibility: .visible) {
-            Button("Oublier", role: .destructive) { client.forgetPin() }
+        .confirmationDialog("Oublier ce PC ? Il faudra le réappairer avec son code PIN.",
+                            isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("Oublier", role: .destructive) {
+                if let pc = client.currentPC {
+                    client.showSettings = false
+                    client.forget(pc)
+                }
+            }
             Button("Annuler", role: .cancel) {}
         }
     }

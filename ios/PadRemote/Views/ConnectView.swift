@@ -1,26 +1,24 @@
 import SwiftUI
+import UIKit
 
+/// Appairage Bluetooth : le PC (serveur lancé) se connecte tout seul à l'iPhone, on confirme avec le code PIN.
 struct ConnectView: View {
     @EnvironmentObject private var client: RemoteClient
-    @EnvironmentObject private var discovery: Discovery
-    @State private var host = ""
-    @State private var port = "8765"
-    @State private var pin = ""
     @State private var pinInput = ""
-    @State private var pinTarget: SavedPC?
-    @FocusState private var focused: Bool
+    @State private var pinTarget: NearbyPC?
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
                     VStack(spacing: 10) {
-                        Image(systemName: "cursorarrow.rays")
+                        Image(systemName: "dot.radiowaves.left.and.right")
                             .font(.system(size: 40, weight: .semibold))
                             .foregroundStyle(
-                                LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                LinearGradient(colors: [Theme.accent, Theme.accent2],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing)
                             )
-                        Text("Pavé tactile, clavier et télécommande pour votre PC.")
+                        Text("Pavé tactile, clavier, télécommande et manette Xbox pour votre PC, par Bluetooth.")
                             .font(.subheadline)
                             .foregroundStyle(Theme.muted)
                             .multilineTextAlignment(.center)
@@ -30,87 +28,84 @@ struct ConnectView: View {
                 }
                 .listRowBackground(Color.clear)
 
+                if client.status == .bluetoothOff {
+                    Section {
+                        Label("Activez le Bluetooth de l’iPhone (Centre de contrôle).",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.warn)
+                    }
+                }
+                if client.status == .unauthorized {
+                    Section {
+                        Label("PadRemote n’a pas accès au Bluetooth.", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.warn)
+                        Button("Ouvrir les Réglages") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                    }
+                }
+
                 Section {
-                    if discovery.found.isEmpty {
+                    if client.nearby.isEmpty {
                         HStack(spacing: 12) {
                             ProgressView()
-                            Text("Recherche des PC sur le réseau…")
+                            Text("En attente d’un PC…")
                                 .foregroundStyle(Theme.muted)
                         }
                     }
-                    ForEach(discovery.found) { pc in
+                    ForEach(client.nearby) { pc in
                         Button {
-                            select(pc)
+                            client.pinRequest = pc
                         } label: {
-                            row(icon: "desktopcomputer", title: pc.name,
-                                detail: pc.host.map { "\($0):\(pc.port ?? 8765)" } ?? "Recherche de l’adresse…")
+                            row(icon: "desktopcomputer", title: pc.name, detail: "Touchez pour appairer avec le code PIN")
                         }
-                        .disabled(pc.host == nil)
                     }
                 } header: {
-                    Text("PC détectés")
+                    Text("PC à proximité")
                 } footer: {
-                    Text("Lancez Demarrer_PadRemote.bat sur le PC. L’iPhone et le PC doivent être sur le même réseau. Vous pouvez aussi scanner le QR code affiché sur le PC avec l’appareil photo.")
+                    Text("Sur le PC : lancez Demarrer_PadRemote.bat, Bluetooth activé. Gardez cette app ouverte, l’iPhone à moins de 10 mètres : le PC apparaît ici en quelques secondes.")
                 }
 
                 if !client.saved.isEmpty {
                     Section {
                         ForEach(client.saved) { pc in
-                            Button {
-                                if pc.pin.isEmpty {
-                                    client.pinRequest = pc
-                                } else {
-                                    client.connect(pc)
-                                }
-                            } label: {
-                                row(icon: "clock.arrow.circlepath", title: pc.displayName, detail: "\(pc.host):\(pc.port)")
-                            }
-                            .contextMenu {
-                                if !client.wakeMacs(for: pc).isEmpty {
-                                    Button {
-                                        client.wake(pc)
+                            row(icon: "checkmark.seal.fill", title: pc.displayName,
+                                detail: "Appairé : connexion automatique", chevron: false)
+                                .contextMenu {
+                                    if !(pc.macs ?? []).isEmpty {
+                                        Button {
+                                            client.wake(pc)
+                                        } label: {
+                                            Label("Allumer le PC (Wi-Fi)", systemImage: "power")
+                                        }
+                                    }
+                                    Button(role: .destructive) {
+                                        client.forget(pc)
                                     } label: {
-                                        Label("Allumer le PC", systemImage: "power")
+                                        Label("Oublier ce PC", systemImage: "trash")
                                     }
                                 }
-                            }
                         }
                         .onDelete { client.removeSaved(at: $0) }
                     } header: {
-                        Text("Récents")
+                        Text("PC appairés")
                     } footer: {
-                        Text("Appui long sur un PC : « Allumer le PC » (réveil à distance).")
+                        Text("Appui long : allumer ou oublier un PC.")
                     }
-                }
-
-                Section {
-                    TextField("Adresse IP du PC (ex. 192.168.1.59)", text: $host)
-                        .keyboardType(.numbersAndPunctuation)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focused)
-                    TextField("Port", text: $port)
-                        .keyboardType(.numberPad)
-                        .focused($focused)
-                    TextField("Code PIN", text: $pin)
-                        .keyboardType(.numberPad)
-                        .focused($focused)
-                    Button("Se connecter") {
-                        focused = false
-                        let h = host.trimmingCharacters(in: .whitespaces)
-                        client.connect(SavedPC(name: "", host: h, port: Int(port) ?? 8765, pin: pin))
-                    }
-                    .disabled(host.trimmingCharacters(in: .whitespaces).isEmpty || pin.count < 4)
-                } header: {
-                    Text("Connexion manuelle")
-                } footer: {
-                    Text("L’adresse et le code PIN sont affichés dans la fenêtre PadRemote du PC.")
                 }
             }
             .scrollContentBackground(.hidden)
             .background(Theme.bg)
             .navigationTitle("PadRemote")
-            .refreshable { discovery.start() }
+            .toolbar {
+                if !client.saved.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Fermer") { client.cancelPairing() }
+                    }
+                }
+            }
         }
         .onChange(of: client.pinRequest) { _, request in
             if let request = request {
@@ -118,25 +113,24 @@ struct ConnectView: View {
                 pinInput = ""
             }
         }
-        .alert("Code PIN", isPresented: Binding(
+        .alert("Appairer \(pinTarget?.name ?? "le PC")", isPresented: Binding(
             get: { client.pinRequest != nil },
             set: { if !$0 { client.pinRequest = nil } }
         )) {
             TextField("Code PIN", text: $pinInput)
                 .keyboardType(.numberPad)
             Button("Annuler", role: .cancel) {}
-            Button("Se connecter") {
-                if var pc = pinTarget, !pinInput.isEmpty {
-                    pc.pin = pinInput
-                    client.connect(pc)
+            Button("Appairer") {
+                if let pc = pinTarget, !pinInput.isEmpty {
+                    client.pair(pc, pin: pinInput)
                 }
             }
         } message: {
-            Text(client.pinError ?? "Entrez le code PIN affiché sur \(pinTarget?.displayName ?? "le PC").")
+            Text(client.pinError ?? "Entrez le code PIN affiché dans la fenêtre PadRemote du PC.")
         }
     }
 
-    private func row(icon: String, title: String, detail: String) -> some View {
+    private func row(icon: String, title: String, detail: String, chevron: Bool = true) -> some View {
         HStack(spacing: 14) {
             Image(systemName: icon)
                 .font(.system(size: 20))
@@ -151,20 +145,12 @@ struct ConnectView: View {
                     .foregroundStyle(Theme.muted)
             }
             Spacer()
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.muted)
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+            }
         }
         .padding(.vertical, 4)
-    }
-
-    private func select(_ pc: Discovery.Found) {
-        guard let h = pc.host else { return }
-        let p = pc.port ?? 8765
-        if let known = client.saved.first(where: { $0.name == pc.name }), !known.pin.isEmpty {
-            client.connect(SavedPC(name: pc.name, host: h, port: p, pin: known.pin))
-        } else {
-            client.pinRequest = SavedPC(name: pc.name, host: h, port: p, pin: "")
-        }
     }
 }

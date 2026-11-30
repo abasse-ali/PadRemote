@@ -1,13 +1,11 @@
-"""PadRemote - serveur PC.
+"""PadRemote - serveur PC (Bluetooth).
 
-Transforme l'iPhone en pavé tactile, clavier et télécommande pour ce PC.
-Sert la web app (dossier ../web) et reçoit les commandes via WebSocket.
-Aucune dépendance externe : Python 3.9+ sous Windows suffit.
+L'app iPhone se comporte comme un périphérique Bluetooth Low Energy : ce serveur la trouve,
+s'y connecte et exécute ce qu'elle envoie (souris, clavier, médias, manette Xbox virtuelle).
+Dépendance : bleak (pip install bleak). Manette : pilote ViGEmBus.
 """
 import argparse
 import asyncio
-import base64
-import hashlib
 import json
 import os
 import re
@@ -18,15 +16,12 @@ import subprocess
 import sys
 import threading
 import time
-import webbrowser
 from pathlib import Path
-from urllib.parse import quote, unquote
 
 APP_DIR = Path(__file__).resolve().parent
-WEB_DIR = (APP_DIR.parent / "web").resolve()
 CONFIG_PATH = APP_DIR / "config.json"
 LOG_PATH = APP_DIR / "padremote.log"
-VERSION = "1.0"
+VERSION = "2.0"
 
 # pythonw.exe (démarrage automatique) n'a pas de console : on écrit dans un fichier.
 if sys.stdout is None or sys.stderr is None:
@@ -38,24 +33,39 @@ else:
     except AttributeError:
         pass
 
-import bonjour  # noqa: E402  (après la redirection des sorties)
+import gamepad  # noqa: E402  (après la redirection des sorties)
 import wininput  # noqa: E402
 
-WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-MAX_FRAME = 1 << 20
-MIME = {
-    ".html": "text/html; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".png": "image/png",
-    ".svg": "image/svg+xml",
-    ".webmanifest": "application/manifest+json",
-    ".json": "application/json",
-}
+try:
+    from bleak import BleakClient, BleakScanner
+    from bleak.exc import BleakError
+except ImportError:  # module absent : message clair au démarrage
+    BleakClient = BleakScanner = None
+
+    class BleakError(Exception):
+        pass
+
+# Service Bluetooth de l'app (identique côté iPhone)
+SERVICE_UUID = "7a1e0001-5d2c-4b8f-9e3a-2c9f0b6d1a01"
+TX_UUID = "7a1e0002-5d2c-4b8f-9e3a-2c9f0b6d1a01"  # iPhone -> PC (notifications)
+RX_UUID = "7a1e0003-5d2c-4b8f-9e3a-2c9f0b6d1a01"  # PC -> iPhone (écritures)
+
+# Messages iPhone -> PC : [type][données]
+M_MOVE, M_SCROLL, M_CLICK, M_BDOWN, M_BUP, M_ZOOM = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06
+M_KEY, M_KDOWN, M_KUP, M_TEXT, M_POWER, M_URL = 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C
+M_PAD, M_PAD_ON, M_PAD_OFF = 0x10, 0x11, 0x12
+M_AUTH_PIN, M_AUTH_TOKEN, M_PING = 0x20, 0x21, 0x30
+# Messages PC -> iPhone : [type][drapeaux : bit0 = suite][données]
+R_HELLO, R_AUTH_OK, R_AUTH_FAIL, R_RUMBLE, R_INFO, R_PONG, R_PCINFO = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87
+
+BUTTONS = {0: "l", 1: "r", 2: "m"}
+MOD_BITS = ((1, "ctrl"), (2, "alt"), (4, "shift"), (8, "win"))
 
 CONFIG = {}
 HOSTNAME = socket.gethostname()
-_fails = {}  # ip -> [nb_echecs, bloque_jusqu_a]
+WOL_MACS = []  # adresses MAC pour « Allumer le PC » (Ethernet en premier)
+_pin_failures = []
+_blocked_until = 0.0
 
 
 def log(msg):
@@ -64,26 +74,35 @@ def log(msg):
 
 # --------------------------------------------------------------------- config
 
+def save_config():
+    CONFIG_PATH.write_text(json.dumps(CONFIG, indent=2, ensure_ascii=False), "utf-8")
+
+
 def load_config(new_pin=False):
-    cfg = {"port": 8765, "pin": "", "allow_power": True}
+    cfg = {"pin": "", "allow_power": True, "tokens": {}}
     try:
         cfg.update(json.loads(CONFIG_PATH.read_text("utf-8")))
     except FileNotFoundError:
         pass
     except ValueError:
         log("config.json illisible : valeurs par défaut utilisées.")
+    cfg.pop("port", None)  # ancienne version Wi-Fi
     cfg["pin"] = str(cfg.get("pin") or "")
+    if not isinstance(cfg.get("tokens"), dict):
+        cfg["tokens"] = {}
     if new_pin or not re.fullmatch(r"\d{4,8}", cfg["pin"]):
         cfg["pin"] = f"{secrets.randbelow(10 ** 6):06d}"
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), "utf-8")
+        cfg["tokens"] = {}  # nouveau PIN : les iPhone doivent être réappairés
     return cfg
 
+
+# ------------------------------------------------- infos pour « Allumer le PC »
 
 def lan_ips():
     ips = []
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))  # aucun paquet envoyé : sert à trouver l'interface
+        s.connect(("8.8.8.8", 80))  # aucun paquet envoyé
         ips.append(s.getsockname()[0])
         s.close()
     except OSError:
@@ -94,18 +113,10 @@ def lan_ips():
                 ips.append(ip)
     except OSError:
         pass
-    return ips or ["127.0.0.1"]
-
-
-def is_local(ip):
-    return ip in ("127.0.0.1", "::1") or ip.startswith("::ffff:127.")
-
-
-WOL_MACS = []  # adresses MAC pour le réveil (Wake-on-LAN), Ethernet en premier
+    return ips
 
 
 def detect_wol_macs():
-    """Adresses MAC des cartes réseau physiques, pour que l'iPhone puisse rallumer le PC."""
     script = (
         "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
         "Get-NetAdapter -Physical | Where-Object { $_.MacAddress } | "
@@ -126,406 +137,345 @@ def detect_wol_macs():
     for adapter in data if isinstance(data, list) else []:
         desc = str(adapter.get("InterfaceDescription", ""))
         mac = str(adapter.get("MacAddress", "")).replace("-", ":").upper()
-        media = str(adapter.get("PhysicalMediaType", ""))
         if not re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
             continue
         if re.search(r"apple|ndis|bluetooth|virtual|vpn|tap-|hyper-v|vmware|virtualbox", desc, re.I):
             continue
-        (wifi if "802.11" in media else wired).append(mac)
+        (wifi if "802.11" in str(adapter.get("PhysicalMediaType", "")) else wired).append(mac)
     return wired + wifi
 
 
 def _load_wol_macs():
-    macs = detect_wol_macs()
-    WOL_MACS[:] = macs
-    if macs:
-        log("Réveil à distance (Wake-on-LAN) : " + ", ".join(macs))
+    WOL_MACS[:] = detect_wol_macs()
 
 
-# ------------------------------------------------------------------ websocket
-
-def _unmask(data, mask):
-    n = len(data)
-    m = (mask * (n // 4 + 1))[:n]
-    return (int.from_bytes(data, "little") ^ int.from_bytes(m, "little")).to_bytes(n, "little")
-
-
-def _frame(payload, opcode=0x1):
-    n = len(payload)
-    if n < 126:
-        head = struct.pack("!BB", 0x80 | opcode, n)
-    elif n < 65536:
-        head = struct.pack("!BBH", 0x80 | opcode, 126, n)
-    else:
-        head = struct.pack("!BBQ", 0x80 | opcode, 127, n)
-    return head + payload
-
-
-class WebSocket:
-    def __init__(self, reader, writer):
-        self.r = reader
-        self.w = writer
-        self.closed = False
-
-    async def recv(self):
-        """Renvoie le prochain message texte, ou None si la connexion est fermée."""
-        buf = bytearray()
-        kind = None
-        try:
-            while True:
-                b1, b2 = await self.r.readexactly(2)
-                fin, op = b1 & 0x80, b1 & 0x0F
-                n = b2 & 0x7F
-                if n == 126:
-                    (n,) = struct.unpack("!H", await self.r.readexactly(2))
-                elif n == 127:
-                    (n,) = struct.unpack("!Q", await self.r.readexactly(8))
-                if n > MAX_FRAME:
-                    return None
-                mask = await self.r.readexactly(4) if b2 & 0x80 else b""
-                payload = await self.r.readexactly(n) if n else b""
-                if mask and payload:
-                    payload = _unmask(payload, mask)
-                if op == 0x8:  # close
-                    await self.close()
-                    return None
-                if op == 0x9:  # ping
-                    self.w.write(_frame(payload, 0xA))
-                    await self.w.drain()
-                    continue
-                if op == 0xA:  # pong
-                    continue
-                if op in (0x1, 0x2):
-                    kind, buf = op, bytearray(payload)
-                elif op == 0x0:
-                    buf += payload
-                if fin:
-                    if kind == 0x1:
-                        return buf.decode("utf-8", "replace")
-                    buf, kind = bytearray(), None
-        except (asyncio.IncompleteReadError, ConnectionError, OSError):
-            return None
-
-    async def send(self, obj):
-        if self.closed:
-            return
-        try:
-            self.w.write(_frame(json.dumps(obj, separators=(",", ":")).encode()))
-            await self.w.drain()
-        except (ConnectionError, OSError):
-            self.closed = True
-
-    async def close(self):
-        if self.closed:
-            return
-        self.closed = True
-        try:
-            self.w.write(_frame(b"\x03\xe8", 0x8))
-            await self.w.drain()
-        except (ConnectionError, OSError):
-            pass
-
-
-# ------------------------------------------------------------------- sessions
-
-def _blocked(ip):
-    f = _fails.get(ip)
-    return bool(f and f[1] > time.time())
-
-
-def _register_fail(ip):
-    f = _fails.setdefault(ip, [0, 0.0])
-    f[0] += 1
-    if f[0] >= 5:
-        f[0] = 0
-        f[1] = time.time() + 60
-        log(f"Trop d'essais de PIN depuis {ip} : bloqué 60 s.")
-
-
-def _open_url(u):
-    if isinstance(u, str) and len(u) < 4096 and re.match(r"^https?://\S+$", u, re.I):
+def open_url(u):
+    if re.match(r"^https?://\S+$", u, re.I) and len(u) < 4096:
         os.startfile(u)
         return True
     return False
 
 
-def _num(v, lo, hi):
-    v = float(v)
-    if v != v:  # NaN
-        return 0.0
-    return max(lo, min(hi, v))
+# -------------------------------------------------------------------- session
 
-
-def dispatch(ctrl, msg):
-    t = msg.get("t")
-    if t == "m":
-        ctrl.move(_num(msg.get("x", 0), -5000, 5000), _num(msg.get("y", 0), -5000, 5000))
-    elif t == "s":
-        ctrl.scroll(int(_num(msg.get("v", 0), -12000, 12000)), int(_num(msg.get("h", 0), -12000, 12000)))
-    elif t == "c":
-        ctrl.click(str(msg.get("b", "l")), int(_num(msg.get("n", 1), 1, 3)))
-    elif t == "bd":
-        ctrl.button(str(msg.get("b", "l")), True)
-    elif t == "bu":
-        ctrl.button(str(msg.get("b", "l")), False)
-    elif t == "z":
-        n = int(_num(msg.get("n", 0), -10, 10))
-        if n:
-            ctrl.zoom(n)
-    elif t == "k":
-        mods = msg.get("mods") or []
-        if not isinstance(mods, list):
-            mods = []
-        ctrl.key(str(msg.get("k", "")), [str(m) for m in mods], int(_num(msg.get("n", 1), 1, 100)))
-    elif t == "kd":
-        ctrl.key_down(str(msg.get("k", "")))
-    elif t == "ku":
-        ctrl.key_up(str(msg.get("k", "")))
-    elif t == "txt":
-        ctrl.text(str(msg.get("s", ""))[:20000])
-
-
-async def ws_session(reader, writer, headers, ip):
-    key = headers.get("sec-websocket-key")
-    if not key:
-        await http_send(writer, 400, b"Bad Request", "text/plain")
-        return
-    accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
-    writer.write(
-        (
-            "HTTP/1.1 101 Switching Protocols\r\n"
-            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
-            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
-        ).encode()
-    )
-    await writer.drain()
-    ws = WebSocket(reader, writer)
-
-    if _blocked(ip):
-        await ws.send({"t": "err", "e": "blocked"})
-        await ws.close()
-        return
+def request_fast_link(client):
+    """Demande à Windows un intervalle de connexion court (latence minimale pour la souris)."""
     try:
-        first = await asyncio.wait_for(ws.recv(), 15)
-    except asyncio.TimeoutError:
-        await ws.close()
-        return
-    try:
-        msg = json.loads(first or "")
-    except ValueError:
-        msg = {}
-    pin = str(msg.get("pin", "")) if isinstance(msg, dict) else ""
-    if not isinstance(msg, dict) or msg.get("t") != "auth" or not secrets.compare_digest(
-        pin.encode(), CONFIG["pin"].encode()
-    ):
-        _register_fail(ip)
-        log(f"PIN refusé pour {ip}")
-        await ws.send({"t": "err", "e": "pin"})
-        await ws.close()
-        return
-    _fails.pop(ip, None)
+        from winrt.windows.devices.bluetooth import BluetoothLEPreferredConnectionParameters as Params
 
-    await ws.send({
-        "t": "ok", "name": HOSTNAME, "power": bool(CONFIG.get("allow_power", True)), "v": VERSION,
-        "macs": list(WOL_MACS),
-    })
-    log(f"iPhone connecté : {ip}")
-    ctrl = wininput.Controller()
-    loop = asyncio.get_running_loop()
-    try:
-        while True:
-            data = await ws.recv()
-            if data is None:
-                break
-            try:
-                msg = json.loads(data)
-            except ValueError:
-                continue
-            if not isinstance(msg, dict):
-                continue
-            t = msg.get("t")
-            try:
-                if t == "p":
-                    await ws.send({"t": "p", "i": msg.get("i")})
-                elif t == "pw":
-                    action = msg.get("a")
-                    if not CONFIG.get("allow_power", True):
-                        await ws.send({"t": "info", "m": "Actions d'alimentation désactivées sur le PC."})
-                    elif action in wininput.POWER_ACTIONS:
-                        log(f"Alimentation : {action}")
-                        await ws.send({"t": "info", "m": "Commande envoyée au PC."})
-                        loop.call_later(
-                            0.4, lambda a=action: threading.Thread(target=wininput.power, args=(a,), daemon=True).start()
-                        )
-                elif t == "url":
-                    ok = _open_url(msg.get("u"))
-                    await ws.send({"t": "info", "m": "Page ouverte sur le PC." if ok else "Adresse invalide."})
-                else:
-                    dispatch(ctrl, msg)
-            except (ValueError, TypeError, OSError) as e:
-                log(f"Commande ignorée ({t}) : {e}")
-    finally:
-        ctrl.release_all()
-        log(f"iPhone déconnecté : {ip}")
-
-
-# ----------------------------------------------------------------------- http
-
-async def http_send(writer, status, body, ctype, head_only=False):
-    reason = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed"}
-    head = (
-        f"HTTP/1.1 {status} {reason.get(status, 'OK')}\r\n"
-        f"Content-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
-        "Cache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n"
-        "Connection: close\r\n\r\n"
-    ).encode()
-    writer.write(head if head_only else head + body)
-    await writer.drain()
-
-
-def pair_url(ip):
-    return f"padremote://{ip}:{CONFIG['port']}?pin={CONFIG['pin']}&name={quote(HOSTNAME)}"
-
-
-def pair_page():
-    port = CONFIG["port"]
-    ips = lan_ips()
-    others = "".join(f"<li><code>{ip}</code> &nbsp;port <code>{port}</code></li>" for ip in ips)
-    html = (APP_DIR / "pair.html").read_text("utf-8")
-    return (
-        html.replace("{{URL}}", pair_url(ips[0]))
-        .replace("{{WEBURL}}", f"http://{ips[0]}:{port}/?k={CONFIG['pin']}")
-        .replace("{{PIN}}", CONFIG["pin"])
-        .replace("{{HOST}}", HOSTNAME)
-        .replace("{{URLS}}", others)
-        .encode()
-    )
-
-
-async def http_response(writer, method, path, ip):
-    if method not in ("GET", "HEAD"):
-        await http_send(writer, 405, b"Method Not Allowed", "text/plain")
-        return
-    head_only = method == "HEAD"
-    if path == "/pair":
-        if not is_local(ip):
-            await http_send(writer, 403, b"Forbidden", "text/plain", head_only)
-            return
-        await http_send(writer, 200, pair_page(), MIME[".html"], head_only)
-        return
-    if path == "/":
-        path = "/index.html"
-    target = (WEB_DIR / unquote(path).lstrip("/")).resolve()
-    if not target.is_relative_to(WEB_DIR) or not target.is_file():
-        await http_send(writer, 404, b"Not Found", "text/plain", head_only)
-        return
-    ctype = MIME.get(target.suffix.lower(), "application/octet-stream")
-    await http_send(writer, 200, target.read_bytes(), ctype, head_only)
-
-
-async def handle_conn(reader, writer):
-    peer = writer.get_extra_info("peername")
-    ip = peer[0] if peer else "?"
-    sock = writer.get_extra_info("socket")
-    if sock is not None:
-        try:
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        except OSError:
-            pass
-    try:
-        try:
-            raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 15)
-        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError, ConnectionError, OSError):
-            return
-        lines = raw.decode("latin-1").split("\r\n")
-        parts = lines[0].split(" ")
-        if len(parts) < 2:
-            return
-        method, target = parts[0], parts[1]
-        headers = {}
-        for line in lines[1:]:
-            if ":" in line:
-                k, v = line.split(":", 1)
-                headers[k.strip().lower()] = v.strip()
-        path = target.split("?", 1)[0]
-        if path == "/ws" and "websocket" in headers.get("upgrade", "").lower():
-            await ws_session(reader, writer, headers, ip)
-        else:
-            await http_response(writer, method, path, ip)
-    except (ConnectionError, OSError):
+        device = getattr(getattr(client, "_backend", None), "_requester", None)
+        if device is not None:
+            return device.request_preferred_connection_parameters(Params.throughput_optimized)
+    except Exception:
         pass
-    except Exception as e:  # ne jamais faire tomber le serveur
-        log(f"Erreur : {e!r}")
-    finally:
+    return None
+
+
+class Session:
+    """Une connexion Bluetooth avec un iPhone."""
+
+    def __init__(self, client, loop):
+        self.client = client
+        self.loop = loop
+        self.authed = False
+        self.ctrl = wininput.Controller()
+        self.pad = None
+        self.text_buf = bytearray()
+        self.url_buf = bytearray()
+        self.last_rumble = (0, 0)
+        self.fast_link = None  # à garder en vie : sinon Windows annule la demande
+        self.writes = asyncio.Queue()
+        self.writer = loop.create_task(self._write_loop())
+
+    # ------------------------------------------------------------- envoi
+    async def _write_loop(self):
+        while True:
+            data = await self.writes.get()
+            try:
+                await self.client.write_gatt_char(RX_UUID, data, response=True)
+            except (BleakError, OSError, asyncio.TimeoutError) as e:
+                log(f"Envoi Bluetooth impossible : {e}")
+
+    def send(self, mtype, payload=b""):
         try:
-            writer.close()
-            await writer.wait_closed()
+            mtu = int(self.client.mtu_size or 23)
+        except Exception:
+            mtu = 23
+        size = max(18, mtu - 5)
+        chunks = [payload[i:i + size] for i in range(0, len(payload), size)] or [b""]
+        for i, chunk in enumerate(chunks):
+            more = 1 if i < len(chunks) - 1 else 0
+            self.writes.put_nowait(bytes([mtype, more]) + bytes(chunk))
+
+    def info(self, text):
+        self.send(R_INFO, text.encode("utf-8"))
+
+    def close(self):
+        self.writer.cancel()
+        self.pad_off()
+        self.ctrl.release_all()
+
+    # --------------------------------------------------------- réception
+    def on_notify(self, _char, data):
+        if not data:
+            return
+        try:
+            self.handle(bytes(data))
+        except (ValueError, IndexError, struct.error, UnicodeDecodeError, OSError) as e:
+            log(f"Message ignoré ({data[0]:#04x}) : {e}")
+
+    def handle(self, d):
+        t = d[0]
+        if t == M_PING:
+            self.send(R_PONG, d[1:9])
+            return
+        if t == M_AUTH_PIN:
+            self.auth_pin(d[1:].decode("ascii", "replace"))
+            return
+        if t == M_AUTH_TOKEN:
+            self.auth_token(d[1:17])
+            return
+        if not self.authed:
+            return
+        c = self.ctrl
+        if t == M_MOVE:
+            dx, dy = struct.unpack_from("<hh", d, 1)
+            c.move(dx / 16, dy / 16)
+        elif t == M_SCROLL:
+            v, h = struct.unpack_from("<hh", d, 1)
+            c.scroll(v, h)
+        elif t == M_CLICK:
+            c.click(BUTTONS.get(d[1], "l"))
+        elif t == M_BDOWN:
+            c.button(BUTTONS.get(d[1], "l"), True)
+        elif t == M_BUP:
+            c.button(BUTTONS.get(d[1], "l"), False)
+        elif t == M_ZOOM:
+            n = struct.unpack_from("<b", d, 1)[0]
+            if n:
+                c.zoom(max(-10, min(10, n)))
+        elif t == M_KEY:
+            count, mask = d[1], d[2]
+            mods = [name for bit, name in MOD_BITS if mask & bit]
+            c.key(d[3:].decode("utf-8"), mods, max(1, min(100, count)))
+        elif t == M_KDOWN:
+            c.key_down(d[1:].decode("utf-8"))
+        elif t == M_KUP:
+            c.key_up(d[1:].decode("utf-8"))
+        elif t == M_TEXT:
+            self.text_buf += d[2:]
+            if len(self.text_buf) > 65536:
+                self.text_buf.clear()
+            elif not d[1] & 1:
+                c.text(self.text_buf.decode("utf-8", "replace"))
+                self.text_buf.clear()
+        elif t == M_URL:
+            self.url_buf += d[2:]
+            if len(self.url_buf) > 8192:
+                self.url_buf.clear()
+            elif not d[1] & 1:
+                ok = open_url(self.url_buf.decode("utf-8", "replace"))
+                self.url_buf.clear()
+                self.info("Page ouverte sur le PC." if ok else "Adresse invalide.")
+        elif t == M_POWER:
+            self.power(d[1:].decode("ascii", "replace"))
+        elif t == M_PAD:
+            if self.pad:
+                self.pad.set_state(*struct.unpack_from("<HBBhhhh", d, 1))
+        elif t == M_PAD_ON:
+            self.pad_on()
+        elif t == M_PAD_OFF:
+            self.pad_off()
+
+    # ------------------------------------------------------ authentification
+    def auth_pin(self, pin):
+        global _blocked_until
+        now = time.time()
+        if now < _blocked_until:
+            self.send(R_AUTH_FAIL, b"\x02")
+            return
+        if secrets.compare_digest(pin.encode(), CONFIG["pin"].encode()):
+            token = secrets.token_bytes(16)
+            CONFIG["tokens"][token.hex()] = {"appairé": time.strftime("%Y-%m-%d %H:%M")}
+            save_config()
+            log("Nouvel iPhone appairé.")
+            self.accept(token)
+            return
+        _pin_failures[:] = [x for x in _pin_failures if now - x < 60] + [now]
+        if len(_pin_failures) >= 5:
+            _blocked_until = now + 60
+            _pin_failures.clear()
+            log("Trop d'essais de PIN : appairage bloqué 60 s.")
+        else:
+            log("Code PIN refusé.")
+        self.send(R_AUTH_FAIL, b"\x01")
+
+    def auth_token(self, token):
+        if len(token) == 16 and token.hex() in CONFIG["tokens"]:
+            self.accept(token)
+        else:
+            self.send(R_AUTH_FAIL, b"\x03")  # inconnu : l'iPhone redemande le PIN
+
+    def accept(self, token):
+        if not self.authed:
+            log("iPhone connecté.")
+        self.authed = True
+        self.send(R_AUTH_OK, token)
+        info = {
+            "name": HOSTNAME, "v": VERSION,
+            "power": bool(CONFIG.get("allow_power", True)),
+            "gamepad": gamepad.available(),
+            "macs": list(WOL_MACS), "ips": lan_ips(),
+        }
+        self.send(R_PCINFO, json.dumps(info).encode("utf-8"))
+
+    # ------------------------------------------------------------- actions
+    def power(self, action):
+        if not CONFIG.get("allow_power", True):
+            self.info("Actions d'alimentation désactivées sur le PC.")
+            return
+        if action in wininput.POWER_ACTIONS:
+            log(f"Alimentation : {action}")
+            self.info("Commande envoyée au PC.")
+            self.loop.call_later(
+                0.6, lambda: threading.Thread(target=wininput.power, args=(action,), daemon=True).start()
+            )
+
+    def pad_on(self):
+        if self.pad:
+            return
+        try:
+            self.pad = gamepad.VirtualPad(self.on_rumble)
+            log("Manette Xbox virtuelle branchée.")
+        except gamepad.Unavailable as e:
+            self.info(str(e))
+
+    def pad_off(self):
+        if self.pad:
+            self.pad.close()
+            self.pad = None
+            log("Manette Xbox virtuelle débranchée.")
+
+    def on_rumble(self, large, small):  # appelé par le pilote, sur un autre fil
+        self.loop.call_soon_threadsafe(self._rumble, large, small)
+
+    def _rumble(self, large, small):
+        if (large, small) != self.last_rumble:
+            self.last_rumble = (large, small)
+            self.send(R_RUMBLE, bytes([large & 0xFF, small & 0xFF]))
+
+
+async def run_session(device):
+    loop = asyncio.get_running_loop()
+    gone = asyncio.Event()
+    client = BleakClient(
+        device,
+        disconnected_callback=lambda _c: loop.call_soon_threadsafe(gone.set),
+        services=[SERVICE_UUID],
+        timeout=20,
+        winrt={"use_cached_services": False},
+    )
+    label = device.name or "iPhone"
+    try:
+        await client.connect()
+    except (BleakError, asyncio.TimeoutError, OSError) as e:
+        log(f"Connexion à {label} impossible : {e}")
+        return "error"
+    session = Session(client, loop)
+    session.fast_link = request_fast_link(client)
+    try:
+        await client.start_notify(TX_UUID, session.on_notify)
+        session.send(R_HELLO, HOSTNAME.encode("utf-8")[:60])
+        log(f"Lien Bluetooth établi avec {label} : authentification…")
+        deadline = loop.time() + 180
+        while not gone.is_set():
+            try:
+                await asyncio.wait_for(gone.wait(), 1.0)
+            except asyncio.TimeoutError:
+                pass
+            if not session.authed and loop.time() > deadline:
+                log("Aucune authentification : déconnexion.")
+                return "unauthenticated"
+        log("iPhone déconnecté.")
+        return "ok"
+    except (BleakError, OSError) as e:
+        log(f"Erreur Bluetooth : {e}")
+        return "error"
+    finally:
+        session.close()
+        if session.fast_link is not None:
+            try:
+                session.fast_link.close()
+            except Exception:
+                pass
+        try:
+            await client.disconnect()
         except Exception:
             pass
 
 
-# ----------------------------------------------------------------------- main
-
 def _quiet_exceptions(loop, context):
-    # Sous Windows, asyncio signale bruyamment les connexions coupées net (iPhone en veille…).
     if isinstance(context.get("exception"), (ConnectionResetError, ConnectionAbortedError)):
         return
     loop.default_exception_handler(context)
 
 
-async def serve(host, port, open_browser):
+async def main_loop():
     asyncio.get_running_loop().set_exception_handler(_quiet_exceptions)
-    try:
-        server = await asyncio.start_server(handle_conn, host, port)
-    except OSError as e:
-        log(f"Impossible d'écouter sur le port {port} ({e.strerror}).")
-        log("PadRemote est peut-être déjà lancé ; sinon changez le port dans server/config.json.")
-        if open_browser:
-            webbrowser.open(f"http://127.0.0.1:{port}/pair")
-        return 1
-
     threading.Thread(target=_load_wol_macs, name="wol", daemon=True).start()
-    ips = lan_ips()
-    mdns = bonjour.BonjourService(HOSTNAME, port, log=log)
-    mdns_ok = host in ("0.0.0.0", "") and mdns.start()
+    pad_ok = gamepad.available()
     print()
-    print("  PadRemote " + VERSION + " - télécommande iPhone pour ce PC")
+    print("  PadRemote " + VERSION + " - télécommande iPhone par Bluetooth")
     print("  " + "-" * 52)
-    print("  Dans l'app PadRemote sur l'iPhone (même réseau) :")
-    print(f"      PC : {HOSTNAME}" + ("  (détection automatique active)" if mdns_ok else ""))
-    for ip in ips:
-        print(f"      Adresse : {ip}   port : {port}")
-    print(f"      Code PIN : {CONFIG['pin']}")
-    print(f"  QR code d'appairage : http://127.0.0.1:{port}/pair")
+    print(f"  PC : {HOSTNAME}")
+    print(f"  Code PIN d'appairage : {CONFIG['pin']}")
+    print("  Ouvrez l'app PadRemote sur l'iPhone, près du PC (Bluetooth activé).")
+    print("  Manette Xbox : " + ("prête" if pad_ok else "pilote ViGEmBus absent (manette désactivée)"))
     print("  Laissez cette fenêtre ouverte. Ctrl+C pour arrêter.")
     print()
-    if open_browser:
-        webbrowser.open(f"http://127.0.0.1:{port}/pair")
-    try:
-        async with server:
-            await server.serve_forever()
-    finally:
-        mdns.stop()
-    return 0
+    backoff = {}
+    announced = False
+    while True:
+        if not announced:
+            log("Recherche de l'iPhone…")
+            announced = True
+        now = time.time()
+
+        def wanted(dev, adv):
+            uuids = [u.lower() for u in (adv.service_uuids or [])]
+            return SERVICE_UUID in uuids and backoff.get(dev.address, 0) < now
+
+        try:
+            device = await BleakScanner.find_device_by_filter(wanted, timeout=8.0, service_uuids=[SERVICE_UUID])
+        except (BleakError, OSError) as e:
+            log(f"Bluetooth indisponible ({e}). Vérifiez qu'il est activé. Nouvel essai dans 10 s.")
+            await asyncio.sleep(10)
+            continue
+        if device is None:
+            continue
+        announced = False
+        outcome = await run_session(device)
+        backoff[device.address] = time.time() + (30 if outcome == "unauthenticated" else 2)
+        await asyncio.sleep(0.5)
 
 
 def main():
     global CONFIG
-    ap = argparse.ArgumentParser(description="PadRemote - serveur PC")
-    ap.add_argument("--host", default="0.0.0.0", help="adresse d'écoute (défaut : toutes)")
-    ap.add_argument("--port", type=int, help="port (défaut : config.json, 8765)")
-    ap.add_argument("--new-pin", action="store_true", help="générer un nouveau code PIN")
-    ap.add_argument("--no-browser", action="store_true", help="ne pas ouvrir la page QR code")
+    ap = argparse.ArgumentParser(description="PadRemote - serveur PC (Bluetooth)")
+    ap.add_argument("--new-pin", action="store_true", help="nouveau code PIN (les iPhone devront être réappairés)")
+    ap.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)  # compatibilité
     args = ap.parse_args()
 
     CONFIG = load_config(args.new_pin)
-    if args.port:
-        CONFIG["port"] = args.port
+    save_config()
+    if BleakScanner is None:
+        log("Module Bluetooth « bleak » manquant : lancez Installer.bat (ou : pip install bleak).")
+        return 1
     try:
-        return asyncio.run(serve(args.host, CONFIG["port"], not args.no_browser))
+        asyncio.run(main_loop())
     except KeyboardInterrupt:
         log("Arrêt.")
-        return 0
+    return 0
 
 
 if __name__ == "__main__":

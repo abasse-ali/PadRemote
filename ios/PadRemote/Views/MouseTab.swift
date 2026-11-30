@@ -120,11 +120,15 @@ struct OfflineOverlay: View {
             Theme.bg.opacity(0.55)
             VStack(spacing: 6) {
                 ProgressView()
-                Text(client.status == .offline ? "Hors ligne" : "Connexion…")
+                Text(client.status == .authenticating ? "Connexion…" : "PC non connecté")
                     .font(.headline)
-                Text("Vérifiez que PadRemote tourne sur le PC.")
+                Text(client.status == .bluetoothOff
+                     ? "Activez le Bluetooth de l’iPhone."
+                     : "Lancez PadRemote sur le PC (Bluetooth activé, à moins de 10 m).")
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
                 if client.canWake {
                     Button {
                         client.wake()

@@ -1,296 +1,339 @@
 import Foundation
-import Network
+import QuartzCore
 import SwiftUI
+import UIKit
 
-/// Connexion WebSocket au serveur PadRemote du PC + toutes les commandes envoyées.
-/// Toutes les méthodes s'exécutent sur le fil principal (la connexion utilise la file `.main`).
+/// Liaison Bluetooth avec le serveur PC + toutes les commandes (souris, clavier, manette…).
+/// Tout s'exécute sur le fil principal.
 final class RemoteClient: ObservableObject {
-    enum Status { case idle, connecting, online, offline }
+    enum Status { case bluetoothOff, unauthorized, waiting, authenticating, online }
 
-    @Published private(set) var status: Status = .idle
-    @Published private(set) var target: SavedPC?
+    @Published private(set) var status: Status = .waiting
     @Published private(set) var serverName = ""
     @Published private(set) var latency: Int?
     @Published private(set) var powerAllowed = true
+    @Published private(set) var gamepadAvailable = true
     @Published private(set) var saved: [SavedPC] = PCStore.load()
+    @Published private(set) var nearby: [NearbyPC] = []
     @Published private(set) var mods: [String: Int] = ["ctrl": 0, "alt": 0, "shift": 0, "win": 0]
-    @Published var pinRequest: SavedPC?
+    @Published var pinRequest: NearbyPC?
     @Published var pinError: String?
     @Published var toast: String?
     @Published var liveKeyboard = false
     @Published var selectedTab = 0
+    @Published var showPairing: Bool
+    @Published var showSettings = false
+    var padVibration = true
 
-    private var conn: NWConnection?
-    private var generation = 0
-    private var authed = false
-    private var retry = 0
-    private var retryItem: DispatchWorkItem?
+    private let link = BluetoothLink()
+    private let rumbler = Rumbler()
+    private var active: UUID?
+    private var activeName = ""
+    private var hellos: [UUID: String] = [:]
+    private var inbox: [String: Data] = [:]
+    private var pendingX = 0.0
+    private var pendingY = 0.0
+    private var pendingV = 0
+    private var pendingH = 0
+    private var pendingPad: Data?
+    private var ticker: Ticker?
     private var pingTimer: Timer?
-    private var lastPong = Date()
     private var lastOfflineToast = Date.distantPast
     private var toastItem: DispatchWorkItem?
+    private var gamepadActive = false
 
     init() {
-        if let id = PCStore.lastID, let pc = saved.first(where: { $0.id == id }), !pc.pin.isEmpty {
-            target = pc
-            open()
+        showPairing = PCStore.load().isEmpty
+        link.onPower = { [weak self] power in self?.powerChanged(power) }
+        link.onUnsubscribe = { [weak self] id in self?.centralGone(id) }
+        link.onWrite = { [weak self] id, data in self?.received(id, data) }
+        ticker = Ticker { [weak self] in self?.tick() ?? false }
+    }
+
+    // MARK: - PC courant
+
+    var currentPC: SavedPC? {
+        saved.first(where: { $0.name == activeName }) ?? saved.first
+    }
+
+    var currentName: String {
+        status == .online ? serverName : (currentPC?.displayName ?? "PC")
+    }
+
+    // MARK: - Appairage
+
+    func startPairing() {
+        showPairing = true
+        link.setAdvertising(true)
+    }
+
+    func cancelPairing() {
+        guard !saved.isEmpty else { return }
+        showPairing = false
+        link.setAdvertising(active == nil)
+    }
+
+    /// Code PIN saisi pour un PC à portée.
+    func pair(_ pc: NearbyPC, pin: String) {
+        guard link.isConnected(pc.id) else {
+            showToast("\(pc.name) n’est plus à portée.")
+            return
         }
-    }
-
-    // MARK: - Connexion
-
-    func connect(_ pc: SavedPC) {
+        if active != nil && active != pc.id { endSession() }
+        active = pc.id
+        activeName = pc.name
+        status = .authenticating
         pinError = nil
-        pinRequest = nil
-        target = pc
-        retry = 0
-        open()
+        var d = Data([Wire.authPin])
+        d.append(contentsOf: Array(pin.utf8))
+        link.send(d, to: pc.id)
     }
 
-    func disconnect() {
-        PCStore.lastID = nil
-        close()
-        target = nil
-        status = .idle
-    }
-
-    func forgetPin() {
-        guard let t = target else { return }
-        saved.removeAll { $0.id == t.id }
+    func forget(_ pc: SavedPC) {
+        saved.removeAll { $0.name == pc.name }
         PCStore.save(saved)
-        disconnect()
+        if pc.name == activeName && active != nil {
+            active = nil
+            endSession()
+            status = .waiting
+            link.setAdvertising(true)
+        }
+        if saved.isEmpty { startPairing() }
     }
 
     func removeSaved(at offsets: IndexSet) {
-        saved.remove(atOffsets: offsets)
-        PCStore.save(saved)
-    }
-
-    /// Le PC a peut-être changé d'adresse IP : on suit ce que Bonjour annonce.
-    func refreshAddress(name: String, host: String, port: Int) {
-        if var t = target, t.name == name, t.host != host || t.port != port {
-            t.host = host
-            t.port = port
-            target = t
-            store(t)
-            if status != .online {
-                retry = 0
-                open()
-            }
-        }
-        if let i = saved.firstIndex(where: { $0.name == name }), saved[i].host != host || saved[i].port != port {
-            saved[i].host = host
-            saved[i].port = port
-            PCStore.save(saved)
-        }
-    }
-
-    /// QR code de la page d'appairage : padremote://IP:PORT?pin=123456&name=PC
-    func handlePairURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "padremote",
-              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let host = comps.host, !host.isEmpty else { return }
-        var query: [String: String] = [:]
-        for item in comps.queryItems ?? [] {
-            if let value = item.value { query[item.name] = value }
-        }
-        let pc = SavedPC(name: query["name"] ?? "", host: host, port: comps.port ?? 8765, pin: query["pin"] ?? "")
-        if pc.pin.isEmpty {
-            pinRequest = pc
-        } else {
-            connect(pc)
-        }
+        offsets.map { saved[$0] }.forEach(forget)
     }
 
     func scenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
         case .active:
-            if target != nil && status != .online {
-                retry = 0
-                open()
-            } else {
-                ping()
-            }
+            link.setAdvertising(active == nil || showPairing)
         case .background:
             releaseMods()
+            if gamepadActive, status == .online, let id = active {
+                pendingPad = nil
+                link.send(GamepadState().encoded(), to: id) // manette au repos
+            }
+            rumbler.stop()
         default:
             break
         }
+    }
+
+    // MARK: - Événements Bluetooth
+
+    private func powerChanged(_ power: BluetoothLink.Power) {
+        switch power {
+        case .on:
+            if active == nil { status = .waiting }
+            link.setAdvertising(active == nil || showPairing)
+        case .off, .unsupported:
+            status = .bluetoothOff
+        case .unauthorized:
+            status = .unauthorized
+        case .unknown:
+            break
+        }
+    }
+
+    private func centralGone(_ id: UUID) {
+        hellos[id] = nil
+        nearby.removeAll { $0.id == id }
+        if pinRequest?.id == id { pinRequest = nil }
+        guard id == active else { return }
+        active = nil
+        endSession()
+        status = .waiting
+        link.setAdvertising(true)
+        for other in hellos.keys where link.isConnected(other) {
+            if tryTokenAuth(other) { break }
+        }
+    }
+
+    private func endSession() {
+        pingTimer?.invalidate()
+        pingTimer = nil
+        latency = nil
+        rumbler.stop()
+        mods = mods.mapValues { _ in 0 }
+        pendingX = 0
+        pendingY = 0
+        pendingV = 0
+        pendingH = 0
+        pendingPad = nil
+        ticker?.stop()
+    }
+
+    /// Les messages du PC peuvent arriver en plusieurs morceaux : [type][suite?][données].
+    private func received(_ id: UUID, _ raw: Data) {
+        let bytes = [UInt8](raw)
+        guard bytes.count >= 2 else { return }
+        let type = bytes[0]
+        let key = "\(id.uuidString)-\(type)"
+        var payload = inbox[key] ?? Data()
+        payload.append(contentsOf: bytes[2...])
+        if bytes[1] & 1 != 0 {
+            inbox[key] = payload.count < 65536 ? payload : nil
+            return
+        }
+        inbox[key] = nil
+        handle(id, type, payload)
+    }
+
+    private func handle(_ id: UUID, _ type: UInt8, _ payload: Data) {
+        let p = [UInt8](payload)
+        switch type {
+        case Wire.hello:
+            let name = String(decoding: p, as: UTF8.self)
+            hellos[id] = name
+            if active == nil && tryTokenAuth(id) { return }
+            if active != id && !nearby.contains(where: { $0.id == id }) {
+                nearby.append(NearbyPC(id: id, name: name))
+            }
+
+        case Wire.authOK:
+            guard id == active, p.count >= 16 else { return }
+            let token = Data(p.prefix(16)).hexString
+            var pc = saved.first(where: { $0.name == activeName }) ?? SavedPC(name: activeName, token: token)
+            pc.token = token
+            store(pc)
+            nearby.removeAll { $0.id == id }
+            serverName = activeName
+            status = .online
+            showPairing = false
+            pinRequest = nil
+            pinError = nil
+            link.setAdvertising(false)
+            startPing()
+            if gamepadActive { link.send(Data([Wire.padOn]), to: id) }
+
+        case Wire.authFail:
+            guard id == active else { return }
+            let code = p.first ?? 1
+            let name = activeName
+            active = nil
+            status = .waiting
+            if code == 3, let i = saved.firstIndex(where: { $0.name == name }) {
+                saved[i].token = ""
+                PCStore.save(saved)
+            }
+            switch code {
+            case 2: pinError = "Trop d’essais. Réessayez dans une minute."
+            case 3: pinError = "\(name) demande un nouvel appairage (son code PIN a changé)."
+            default: pinError = "Code PIN incorrect."
+            }
+            let pc = NearbyPC(id: id, name: name)
+            if !nearby.contains(where: { $0.id == id }) { nearby.append(pc) }
+            showPairing = true
+            pinRequest = pc
+
+        case Wire.rumble:
+            if p.count >= 2 && padVibration && gamepadActive {
+                rumbler.set(large: p[0], small: p[1])
+            }
+
+        case Wire.info:
+            showToast(String(decoding: p, as: UTF8.self))
+
+        case Wire.pong:
+            guard p.count >= 8 else { return }
+            var sent: UInt64 = 0
+            for i in 0..<8 { sent |= UInt64(p[i]) << (8 * UInt64(i)) }
+            let now = UInt64(ProcessInfo.processInfo.systemUptime * 1000)
+            if now >= sent { latency = max(1, Int(now - sent)) }
+
+        case Wire.pcInfo:
+            guard let obj = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else { return }
+            powerAllowed = (obj["power"] as? Bool) ?? true
+            gamepadAvailable = (obj["gamepad"] as? Bool) ?? true
+            if let i = saved.firstIndex(where: { $0.name == activeName }) {
+                if let macs = obj["macs"] as? [String], !macs.isEmpty { saved[i].macs = macs }
+                if let ips = obj["ips"] as? [String], !ips.isEmpty { saved[i].ips = ips }
+                PCStore.save(saved)
+            }
+
+        default:
+            break
+        }
+    }
+
+    /// PC déjà appairé : connexion automatique avec son jeton, sans PIN.
+    @discardableResult
+    private func tryTokenAuth(_ id: UUID) -> Bool {
+        guard let name = hellos[id], let pc = saved.first(where: { $0.name == name }),
+              let token = Data(hex: pc.token), token.count == 16 else { return false }
+        active = id
+        activeName = name
+        status = .authenticating
+        var d = Data([Wire.authToken])
+        d.append(token)
+        link.send(d, to: id)
+        return true
     }
 
     private func store(_ pc: SavedPC) {
         var pc = pc
-        if pc.macs == nil {
-            pc.macs = saved.first(where: { $0.id == pc.id || ($0.host == pc.host && $0.port == pc.port) })?.macs
+        if let old = saved.first(where: { $0.name == pc.name }) {
+            if pc.macs == nil { pc.macs = old.macs }
+            if pc.ips == nil { pc.ips = old.ips }
         }
-        saved.removeAll { $0.id == pc.id || ($0.host == pc.host && $0.port == pc.port) }
+        saved.removeAll { $0.name == pc.name }
         saved.insert(pc, at: 0)
         PCStore.save(saved)
-        PCStore.lastID = pc.id
     }
 
-    private func close() {
-        generation += 1
-        authed = false
+    private func startPing() {
         pingTimer?.invalidate()
-        pingTimer = nil
-        retryItem?.cancel()
-        retryItem = nil
-        conn?.cancel()
-        conn = nil
-        latency = nil
-        mods = mods.mapValues { _ in 0 }
-    }
-
-    private func open() {
-        guard let pc = target else { return }
-        close()
-        let gen = generation
-        status = .connecting
-        let hostPart = pc.host.contains(":") ? "[\(pc.host)]" : pc.host
-        guard let url = URL(string: "ws://\(hostPart):\(pc.port)/ws") else {
-            status = .offline
-            return
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            self?.ping()
         }
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true
-        tcp.connectionTimeout = 6
-        let params = NWParameters(tls: nil, tcp: tcp)
-        let ws = NWProtocolWebSocket.Options()
-        ws.autoReplyPing = true
-        params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
-
-        let c = NWConnection(to: .url(url), using: params)
-        conn = c
-        c.stateUpdateHandler = { [weak self] state in
-            guard let self = self, gen == self.generation else { return }
-            switch state {
-            case .ready:
-                self.sendRaw(["t": "auth", "pin": pc.pin])
-            case .waiting, .failed:
-                self.connectionLost(gen)
-            default:
-                break
-            }
-        }
-        receive(on: c, gen: gen)
-        c.start(queue: .main)
-    }
-
-    private func receive(on c: NWConnection, gen: Int) {
-        c.receiveMessage { [weak self] data, context, _, error in
-            guard let self = self, gen == self.generation else { return }
-            if error != nil {
-                self.connectionLost(gen)
-                return
-            }
-            if let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata,
-               meta.opcode == .close {
-                self.connectionLost(gen)
-                return
-            }
-            if let data = data, !data.isEmpty,
-               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                self.handle(obj)
-            }
-            if gen == self.generation {
-                self.receive(on: c, gen: gen)
-            }
-        }
-    }
-
-    private func connectionLost(_ gen: Int) {
-        guard gen == generation else { return }
-        close()
-        status = .offline
-        scheduleRetry()
-    }
-
-    private func scheduleRetry() {
-        guard target != nil else { return }
-        retryItem?.cancel()
-        let delay = min(5.0, 0.4 * pow(2.0, Double(retry)))
-        retry += 1
-        let item = DispatchWorkItem { [weak self] in self?.open() }
-        retryItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-    }
-
-    private func handle(_ m: [String: Any]) {
-        switch m["t"] as? String {
-        case "ok":
-            authed = true
-            retry = 0
-            status = .online
-            serverName = (m["name"] as? String) ?? "PC"
-            powerAllowed = (m["power"] as? Bool) ?? true
-            if var t = target {
-                t.name = serverName
-                if let macs = m["macs"] as? [String], !macs.isEmpty {
-                    t.macs = macs
-                }
-                target = t
-                store(t)
-            }
-            lastPong = Date()
-            pingTimer?.invalidate()
-            pingTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
-                self?.ping()
-            }
-            ping()
-        case "err":
-            let blocked = (m["e"] as? String) == "blocked"
-            var pc = target
-            pc?.pin = ""
-            close()
-            target = nil
-            status = .idle
-            PCStore.lastID = nil
-            pinError = blocked ? "Trop d’essais. Réessayez dans une minute." : "Code PIN incorrect."
-            pinRequest = pc
-        case "p":
-            lastPong = Date()
-            if let sent = (m["i"] as? NSNumber)?.doubleValue {
-                latency = max(1, Int((ProcessInfo.processInfo.systemUptime - sent) * 1000))
-            }
-        case "info":
-            if let text = m["m"] as? String { showToast(text) }
-        default:
-            break
-        }
+        ping()
     }
 
     private func ping() {
-        guard authed else { return }
-        if Date().timeIntervalSince(lastPong) > 8 {
-            retry = 0
-            connectionLost(generation)
-            return
-        }
-        sendRaw(["t": "p", "i": ProcessInfo.processInfo.systemUptime])
+        guard status == .online, let id = active else { return }
+        var d = Data([Wire.ping])
+        d.appendLE(UInt64(ProcessInfo.processInfo.systemUptime * 1000))
+        link.send(d, to: id)
     }
 
     // MARK: - Envoi
 
     @discardableResult
-    func send(_ obj: [String: Any]) -> Bool {
-        guard authed, conn != nil else {
-            if Date().timeIntervalSince(lastOfflineToast) > 2.5 {
-                lastOfflineToast = Date()
-                showToast("Non connecté au PC")
-            }
+    private func send(_ data: Data) -> Bool {
+        guard status == .online, let id = active else {
+            offlineToast()
             return false
         }
-        sendRaw(obj)
+        flushCoalesced(force: true) // garde l'ordre : un clic arrive après le déplacement qui le précède
+        link.send(data, to: id)
         return true
     }
 
-    private func sendRaw(_ obj: [String: Any]) {
-        guard let c = conn, JSONSerialization.isValidJSONObject(obj),
-              let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
-        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-        let context = NWConnection.ContentContext(identifier: "msg", metadata: [meta])
-        c.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
+    private func sendChunked(_ type: UInt8, _ payload: [UInt8]) -> Bool {
+        guard status == .online, let id = active else {
+            offlineToast()
+            return false
+        }
+        flushCoalesced(force: true)
+        let size = max(18, link.maxPayload(id) - 2)
+        var i = 0
+        repeat {
+            let end = min(payload.count, i + size)
+            var d = Data([type, end < payload.count ? 1 : 0])
+            d.append(contentsOf: payload[i..<end])
+            link.send(d, to: id)
+            i = end
+        } while i < payload.count
+        return true
+    }
+
+    private func offlineToast() {
+        if Date().timeIntervalSince(lastOfflineToast) > 2.5 {
+            lastOfflineToast = Date()
+            showToast("PC non connecté")
+        }
     }
 
     func showToast(_ text: String) {
@@ -298,51 +341,103 @@ final class RemoteClient: ObservableObject {
         toastItem?.cancel()
         let item = DispatchWorkItem { [weak self] in self?.toast = nil }
         toastItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: item)
     }
 
-    // MARK: - Commandes
+    // Les déplacements, la molette et la manette sont regroupés et envoyés à chaque image (60/120 Hz).
+    private func tick() -> Bool {
+        flushCoalesced(force: false)
+        return hasPending
+    }
+
+    private var hasPending: Bool {
+        abs(pendingX) * 16 >= 0.5 || abs(pendingY) * 16 >= 0.5 || pendingV != 0 || pendingH != 0 || pendingPad != nil
+    }
+
+    private func flushCoalesced(force: Bool) {
+        guard status == .online, let id = active else {
+            pendingX = 0
+            pendingY = 0
+            pendingV = 0
+            pendingH = 0
+            pendingPad = nil
+            return
+        }
+        if !force && link.backlog(id) > 1 { return } // lien saturé : on continue d'accumuler
+        let qx = Int16(clamping: Int((pendingX * 16).rounded()))
+        let qy = Int16(clamping: Int((pendingY * 16).rounded()))
+        if qx != 0 || qy != 0 {
+            pendingX -= Double(qx) / 16
+            pendingY -= Double(qy) / 16
+            var d = Data([Wire.move])
+            d.appendLE(qx)
+            d.appendLE(qy)
+            link.send(d, to: id)
+        }
+        if pendingV != 0 || pendingH != 0 {
+            let v = Int16(clamping: pendingV)
+            let h = Int16(clamping: pendingH)
+            pendingV -= Int(v)
+            pendingH -= Int(h)
+            var d = Data([Wire.scroll])
+            d.appendLE(v)
+            d.appendLE(h)
+            link.send(d, to: id)
+        }
+        if let pad = pendingPad {
+            pendingPad = nil
+            link.send(pad, to: id)
+        }
+    }
+
+    // MARK: - Souris
 
     func move(_ dx: Double, _ dy: Double) {
-        guard dx.isFinite, dy.isFinite else { return }
-        let x = (dx * 100).rounded() / 100
-        let y = (dy * 100).rounded() / 100
-        if x != 0 || y != 0 { send(["t": "m", "x": x, "y": y]) }
+        guard dx.isFinite, dy.isFinite, status == .online else { return }
+        pendingX += dx
+        pendingY += dy
+        ticker?.start()
     }
 
     func scroll(v: Int, h: Int) {
-        if v != 0 || h != 0 { send(["t": "s", "v": v, "h": h]) }
+        guard status == .online, v != 0 || h != 0 else { return }
+        pendingV += v
+        pendingH += h
+        ticker?.start()
     }
 
     func click(_ button: String) {
-        send(["t": "c", "b": button])
+        send(Data([Wire.click, Wire.buttonCode(button)]))
         afterAction()
     }
 
     func buttonDown(_ button: String) {
-        send(["t": "bd", "b": button])
+        send(Data([Wire.buttonDown, Wire.buttonCode(button)]))
     }
 
     func buttonUp(_ button: String) {
-        send(["t": "bu", "b": button])
+        send(Data([Wire.buttonUp, Wire.buttonCode(button)]))
         afterAction()
     }
 
     func zoom(_ steps: Int) {
-        if steps != 0 { send(["t": "z", "n": steps]) }
+        guard steps != 0 else { return }
+        send(Data([Wire.zoom, UInt8(bitPattern: Int8(clamping: steps))]))
     }
 
+    // MARK: - Clavier
+
     func key(_ k: String, mods extra: [String] = [], count: Int = 1) {
-        var obj: [String: Any] = ["t": "k", "k": k, "mods": extra]
-        if count > 1 { obj["n"] = count }
-        send(obj)
+        var d = Data([Wire.key, UInt8(clamping: max(1, count)), Wire.modMask(extra)])
+        d.append(contentsOf: Array(k.utf8))
+        send(d)
         afterAction()
     }
 
     @discardableResult
     func text(_ s: String) -> Bool {
         guard !s.isEmpty else { return false }
-        let ok = send(["t": "txt", "s": s])
+        let ok = sendChunked(Wire.text, Array(s.utf8))
         afterAction()
         return ok
     }
@@ -359,48 +454,14 @@ final class RemoteClient: ObservableObject {
     }
 
     func power(_ action: String) {
-        send(["t": "pw", "a": action])
-    }
-
-    // MARK: - Allumer le PC (Wake-on-LAN)
-
-    func wakeMacs(for pc: SavedPC?) -> [String] {
-        guard let pc = pc else { return [] }
-        if let macs = pc.macs, !macs.isEmpty { return macs }
-        let known = saved.first { $0.id == pc.id || ($0.host == pc.host && $0.port == pc.port) }
-        return known?.macs ?? []
-    }
-
-    var canWake: Bool { !wakeMacs(for: target).isEmpty }
-
-    /// Envoie le signal de réveil, puis se (re)connecte : l'app attend que le PC ait démarré.
-    func wake(_ pc: SavedPC? = nil) {
-        guard let pc = pc ?? target else { return }
-        let macs = wakeMacs(for: pc)
-        guard !macs.isEmpty else {
-            showToast("Connectez-vous une fois au PC allumé pour activer « Allumer le PC ».")
-            return
-        }
-        let host = pc.host
-        DispatchQueue.global(qos: .userInitiated).async {
-            for _ in 0..<3 {
-                WakeOnLan.send(macs: macs, host: host)
-                Thread.sleep(forTimeInterval: 0.2)
-            }
-        }
-        Haptics.click()
-        showToast("Signal de réveil envoyé à \(pc.displayName)")
-        if target == nil, !pc.pin.isEmpty {
-            connect(pc)
-        } else if status != .online {
-            retry = 0
-            open()
-        }
+        var d = Data([Wire.power])
+        d.append(contentsOf: Array(action.utf8))
+        send(d)
     }
 
     @discardableResult
     func openURL(_ url: String) -> Bool {
-        send(["t": "url", "u": url])
+        sendChunked(Wire.url, Array(url.utf8))
     }
 
     // MARK: - Modificateurs (0 = relâché, 1 = une fois, 2 = verrouillé)
@@ -412,29 +473,134 @@ final class RemoteClient: ObservableObject {
     func tapMod(_ m: String) {
         switch mods[m] ?? 0 {
         case 0:
-            if send(["t": "kd", "k": m]) { mods[m] = 1 }
+            if sendKeyEdge(Wire.keyDown, m) { mods[m] = 1 }
         case 1:
             mods[m] = 2
         default:
             mods[m] = 0
-            send(["t": "ku", "k": m])
+            sendKeyEdge(Wire.keyUp, m)
         }
     }
 
-    /// Relâche les modificateurs « une fois » après une touche ou un clic.
+    @discardableResult
+    private func sendKeyEdge(_ type: UInt8, _ name: String) -> Bool {
+        var d = Data([type])
+        d.append(contentsOf: Array(name.utf8))
+        return send(d)
+    }
+
     func afterAction() {
         for (m, state) in mods where state == 1 {
             mods[m] = 0
-            send(["t": "ku", "k": m])
+            sendKeyEdge(Wire.keyUp, m)
         }
     }
 
     private func releaseMods() {
-        if authed {
-            for (m, state) in mods where state > 0 {
-                sendRaw(["t": "ku", "k": m])
-            }
+        if status == .online {
+            for (m, state) in mods where state > 0 { sendKeyEdge(Wire.keyUp, m) }
         }
         mods = mods.mapValues { _ in 0 }
+    }
+
+    // MARK: - Manette Xbox
+
+    func gamepadOn() {
+        gamepadActive = true
+        if status == .online, let id = active {
+            link.send(Data([Wire.padOn]), to: id)
+        }
+    }
+
+    func gamepadOff() {
+        guard gamepadActive else { return }
+        gamepadActive = false
+        rumbler.stop()
+        pendingPad = nil
+        if status == .online, let id = active {
+            link.send(GamepadState().encoded(), to: id)
+            link.send(Data([Wire.padOff]), to: id)
+        }
+    }
+
+    func updateGamepad(_ state: GamepadState) {
+        guard gamepadActive, status == .online else { return }
+        pendingPad = state.encoded()
+        ticker?.start()
+    }
+
+    // MARK: - Allumer le PC (Wake-on-LAN, par le Wi-Fi)
+
+    var canWake: Bool { !(currentPC?.macs ?? []).isEmpty }
+
+    func wake(_ pc: SavedPC? = nil) {
+        guard let pc = pc ?? currentPC, let macs = pc.macs, !macs.isEmpty else {
+            showToast("Connectez-vous une fois au PC allumé pour activer « Allumer le PC ».")
+            return
+        }
+        var hosts: [String?] = (pc.ips ?? []).map { $0 }
+        if hosts.isEmpty { hosts = [nil] }
+        DispatchQueue.global(qos: .userInitiated).async {
+            for _ in 0..<3 {
+                for host in hosts { WakeOnLan.send(macs: macs, host: host) }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+        }
+        Haptics.click()
+        showToast("Signal de réveil envoyé à \(pc.displayName) (Wi-Fi)")
+    }
+}
+
+/// Appelle `step` à chaque image tant qu'il renvoie true.
+final class Ticker: NSObject {
+    private var link: CADisplayLink?
+    private let step: () -> Bool
+
+    init(_ step: @escaping () -> Bool) {
+        self.step = step
+        super.init()
+    }
+
+    func start() {
+        guard link == nil else { return }
+        let l = CADisplayLink(target: self, selector: #selector(fire))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func fire() {
+        if !step() { stop() }
+    }
+}
+
+/// Retour de force de la manette : vibrations de l'iPhone tant que le jeu fait vibrer.
+final class Rumbler {
+    private var timer: Timer?
+    private var strength: CGFloat = 0
+    private let generator = UIImpactFeedbackGenerator(style: .heavy)
+
+    func set(large: UInt8, small: UInt8) {
+        strength = CGFloat(max(large, small)) / 255
+        if strength > 0.03 { start() } else { stop() }
+    }
+
+    private func start() {
+        guard timer == nil else { return }
+        generator.prepare()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.07, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.generator.impactOccurred(intensity: max(0.25, min(1, self.strength)))
+        }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
     }
 }

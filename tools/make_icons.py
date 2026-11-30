@@ -74,13 +74,6 @@ def render(size):
 IOS_ICON = OUT.parent / "ios" / "PadRemote" / "Assets.xcassets" / "AppIcon.appiconset" / "icon-1024.png"
 
 if __name__ == "__main__":
-    import sys
-
-    OUT.mkdir(exist_ok=True)
-    if "--ios-only" not in sys.argv:
-        for size in (180, 512):
-            (OUT / f"icon-{size}.png").write_bytes(render(size))
-            print(f"web/icon-{size}.png")
     IOS_ICON.parent.mkdir(parents=True, exist_ok=True)
     IOS_ICON.write_bytes(render(1024))
     print("ios/.../icon-1024.png")

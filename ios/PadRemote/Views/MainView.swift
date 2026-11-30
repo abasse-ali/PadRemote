@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MainView: View {
     @EnvironmentObject private var client: RemoteClient
+    @EnvironmentObject private var settings: AppSettings
 
     var body: some View {
         VStack(spacing: 0) {
@@ -13,18 +14,33 @@ struct MainView: View {
                 KeysTab()
                     .tabItem { Label("Clavier", systemImage: "keyboard") }
                     .tag(1)
+                GamepadTab()
+                    .tabItem { Label("Manette", systemImage: "gamecontroller") }
+                    .tag(2)
                 MediaTab()
                     .tabItem { Label("Médias", systemImage: "play.circle") }
-                    .tag(2)
+                    .tag(3)
                 ShortcutsTab()
                     .tabItem { Label("Raccourcis", systemImage: "bolt") }
-                    .tag(3)
-                SettingsTab()
-                    .tabItem { Label("Réglages", systemImage: "slider.horizontal.3") }
                     .tag(4)
             }
         }
         .background(Theme.bg.ignoresSafeArea())
+        .sheet(isPresented: $client.showSettings) {
+            NavigationStack {
+                SettingsTab()
+                    .navigationTitle("Réglages")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("OK") { client.showSettings = false }
+                        }
+                    }
+            }
+            .environmentObject(client)
+            .environmentObject(settings)
+            .preferredColorScheme(.dark)
+        }
     }
 }
 
@@ -34,16 +50,18 @@ struct StatusHeader: View {
     private var color: Color {
         switch client.status {
         case .online: return Theme.ok
-        case .offline: return Theme.bad
-        default: return Theme.warn
+        case .authenticating, .waiting: return Theme.warn
+        case .bluetoothOff, .unauthorized: return Theme.bad
         }
     }
 
     private var title: String {
         switch client.status {
         case .online: return client.serverName.isEmpty ? "Connecté" : client.serverName
-        case .offline: return "Hors ligne · reconnexion…"
-        default: return "Connexion à \(client.target?.displayName ?? "PC")…"
+        case .authenticating: return "Connexion à \(client.currentName)…"
+        case .waiting: return "Recherche de \(client.currentName)…"
+        case .bluetoothOff: return "Bluetooth désactivé"
+        case .unauthorized: return "Bluetooth non autorisé"
         }
     }
 
@@ -58,20 +76,26 @@ struct StatusHeader: View {
                 .lineLimit(1)
             Spacer()
             if client.status == .online, let ms = client.latency {
-                Text("\(ms) ms")
+                Label("\(ms) ms", systemImage: "dot.radiowaves.left.and.right")
+                    .labelStyle(.titleAndIcon)
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(Theme.muted)
             }
             Menu {
                 Button {
-                    client.wake()
+                    client.showSettings = true
                 } label: {
-                    Label("Allumer le PC", systemImage: "power")
+                    Label("Réglages", systemImage: "slider.horizontal.3")
                 }
                 Button {
-                    client.disconnect()
+                    client.wake()
                 } label: {
-                    Label("Changer de PC", systemImage: "arrow.left.arrow.right")
+                    Label("Allumer le PC (Wi-Fi)", systemImage: "power")
+                }
+                Button {
+                    client.startPairing()
+                } label: {
+                    Label("Appairer un autre PC", systemImage: "plus.circle")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")

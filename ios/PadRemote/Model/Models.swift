@@ -1,21 +1,25 @@
 import Foundation
 
-/// Un PC connu (adresse + code PIN), mémorisé sur l'iPhone.
+/// Un PC appairé en Bluetooth (le jeton remplace le code PIN aux connexions suivantes).
 struct SavedPC: Codable, Equatable, Identifiable {
     var name: String
-    var host: String
-    var port: Int
-    var pin: String
-    /// Adresses MAC du PC (Ethernet en premier) pour le rallumer à distance.
+    var token: String
+    /// Adresses MAC et IP du PC, pour « Allumer le PC » (réveil par le Wi-Fi).
     var macs: [String]? = nil
+    var ips: [String]? = nil
 
-    var id: String { name.isEmpty ? "\(host):\(port)" : name }
-    var displayName: String { name.isEmpty ? host : name }
+    var id: String { name }
+    var displayName: String { name.isEmpty ? "PC" : name }
+}
+
+/// Un PC à portée Bluetooth, pas encore authentifié.
+struct NearbyPC: Identifiable, Equatable {
+    let id: UUID
+    let name: String
 }
 
 enum PCStore {
-    private static let listKey = "savedPCs"
-    private static let lastKey = "lastPC"
+    private static let listKey = "pcs.bluetooth"
 
     static func load() -> [SavedPC] {
         guard let data = UserDefaults.standard.data(forKey: listKey),
@@ -27,11 +31,6 @@ enum PCStore {
         if let data = try? JSONEncoder().encode(list) {
             UserDefaults.standard.set(data, forKey: listKey)
         }
-    }
-
-    static var lastID: String? {
-        get { UserDefaults.standard.string(forKey: lastKey) }
-        set { UserDefaults.standard.set(newValue, forKey: lastKey) }
     }
 }
 
@@ -54,12 +53,18 @@ final class AppSettings: ObservableObject {
             Haptics.enabled = haptics
         }
     }
+    // Manette
+    @Published var padGyro: Bool { didSet { Self.store.set(padGyro, forKey: "padGyro") } }
+    @Published var padGyroSens: Double { didSet { Self.store.set(padGyroSens, forKey: "padGyroSens") } }
+    @Published var padVibration: Bool { didSet { Self.store.set(padVibration, forKey: "padVibration") } }
+    @Published var padGyroInvert: Bool { didSet { Self.store.set(padGyroInvert, forKey: "padGyroInvert") } }
 
     init() {
         let d = Self.store
         d.register(defaults: [
             "sens": 1.5, "accel": 0.6, "tap": true, "longpress": false, "scroll": 1.0,
             "natural": true, "smooth": true, "inertia": true, "strip": true, "haptic": true,
+            "padGyro": false, "padGyroSens": 1.0, "padVibration": true, "padGyroInvert": false,
         ])
         sens = d.double(forKey: "sens")
         accel = d.double(forKey: "accel")
@@ -71,6 +76,10 @@ final class AppSettings: ObservableObject {
         inertia = d.bool(forKey: "inertia")
         strip = d.bool(forKey: "strip")
         haptics = d.bool(forKey: "haptic")
+        padGyro = d.bool(forKey: "padGyro")
+        padGyroSens = d.double(forKey: "padGyroSens")
+        padVibration = d.bool(forKey: "padVibration")
+        padGyroInvert = d.bool(forKey: "padGyroInvert")
         Haptics.enabled = haptics
     }
 }
