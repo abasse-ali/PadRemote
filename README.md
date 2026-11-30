@@ -16,8 +16,11 @@ iOS interdit aux apps de se présenter comme une vraie souris, un clavier ou une
 
 1. Double-cliquez sur `Installer.bat` : il installe le module Bluetooth Python (`bleak`).
 2. Pour la manette, le pilote **ViGEmBus** doit être installé (https://github.com/nefarius/ViGEmBus/releases). `Installer.bat` indique s'il est présent.
-3. Lancez `Demarrer_PadRemote.bat`. La fenêtre affiche le **code PIN d'appairage**. Le Bluetooth du PC doit être activé.
-4. Pour démarrer automatiquement avec Windows, en arrière-plan : `Demarrage_auto_activer.bat`.
+3. Lancez `Demarrer_PadRemote.bat`. Le serveur tourne **en arrière-plan, sans fenêtre** : son icône apparaît près de l'horloge (flèche ^). Le Bluetooth du PC doit être activé.
+   - Clic droit sur l'icône : état, **code PIN d'appairage**, journal, **Quitter**. Double-clic : afficher le code PIN.
+   - Un seul serveur tourne à la fois : relancer le .bat ne crée pas de doublon.
+4. Recommandé : `Demarrage_auto_activer.bat`, pour lancer PadRemote à chaque ouverture de session Windows.
+5. Facultatif : `Installer_deverrouillage.bat` (validation administrateur) pour pouvoir **déverrouiller le PC depuis l'iPhone** (voir plus bas).
 
 ## 2. Installer l'app sur l'iPhone
 
@@ -38,6 +41,8 @@ Avec un identifiant Apple gratuit, l'app fonctionne 7 jours avant de devoir êtr
 3. Touchez-le et entrez le **code PIN** affiché par le serveur.
 
 Ensuite, la connexion est **automatique** : ouvrez l'app, le PC s'y connecte tout seul.
+
+**Reconnexion automatique.** Le PC vérifie toutes les 2 secondes que l'app répond, et l'app surveille aussi le PC. Fermer ou relancer l'app, s'éloigner puis revenir, ou redémarrer le serveur ne bloque plus rien : la connexion se rétablit seule en quelques secondes, dès que l'app est ouverte.
 
 ## Utilisation
 
@@ -63,6 +68,25 @@ Le menu **« … »** en haut donne accès aux **Réglages** (vitesse du curseur
 | Pincer / écarter | Zoom |
 | Toucher à 3 doigts | Clic milieu |
 | 3 doigts ↑ / ↓ / ← → | Vue des tâches / Bureau / App précédente |
+
+### Air Mouse (gyroscope)
+
+Bouton **Air** en haut à gauche du pavé tactile. Gardez le pouce posé sur le pavé et bougez l'iPhone comme un pointeur laser : tournez-le à gauche ou à droite, inclinez-le vers le haut ou le bas. Levez le pouce pour arrêter. Un toucher bref reste un clic.
+
+- Cela fonctionne que l'iPhone soit tenu à plat (le haut pointé vers l'écran) ou droit (le dos face à l'écran).
+- Réglages → Air Mouse : sensibilité, et mode « toujours actif » (sans garder le pouce posé).
+- Déplacer l'iPhone à plat sur une table, comme une vraie souris, n'est pas possible de façon fiable : l'accéléromètre dérive trop. C'est pourquoi l'Air Mouse utilise la rotation, comme les télécommandes de type Wii ou les pointeurs de présentation.
+
+### Déverrouiller le PC depuis l'iPhone
+
+Windows isole volontairement l'écran de verrouillage : aucune application ordinaire ne peut y taper. Le service **PadRemoteLock** (`Installer_deverrouillage.bat`) lève cette limite de façon contrôlée :
+
+- c'est un service Windows (compte Système) installé dans `C:\Program Files\PadRemote`, dossier non modifiable sans droits administrateur ;
+- il n'agit **que lorsque la session est verrouillée** et que l'écran de verrouillage est affiché. Il refuse toujours les fenêtres d'autorisation administrateur (UAC) et les fenêtres ordinaires ;
+- dans l'app : Raccourcis → Alimentation → **Déverrouiller**. Entrez votre code PIN Windows : l'app fait apparaître le champ, tape le code et valide. Le code n'est pas enregistré. Le clavier et la souris de l'app fonctionnent aussi sur cet écran ;
+- limite : après un **redémarrage**, la toute première ouverture de session se fait au clavier du PC, car le serveur PadRemote ne démarre qu'avec votre session ;
+- à savoir : la liaison Bluetooth n'est pas chiffrée. Préférez votre **code PIN Windows Hello**, propre à ce PC, plutôt que le mot de passe de votre compte Microsoft ;
+- suppression : `Desinstaller_deverrouillage.bat`.
 
 ### Manette Xbox
 
@@ -91,7 +115,9 @@ Sans l'autorisation spéciale *multicast* d'Apple (réservée aux comptes dével
 - **« Bluetooth non autorisé »** : allez dans *Réglages → PadRemote → Bluetooth* et activez-le.
 - **« Ce PC demande un nouvel appairage »** : le code PIN du PC a changé (`--new-pin`). Entrez le nouveau.
 - **La manette n'apparaît pas dans le jeu** : vérifiez que le pilote ViGEmBus est installé, puis relancez le jeu après avoir ouvert la manette. Certains anti-triche refusent les manettes virtuelles.
-- **Clics sans effet dans certaines fenêtres** (Gestionnaire des tâches, apps administrateur) : lancez le serveur en tant qu'administrateur.
+- **L'app « ne marche plus » au bout d'un moment** : vérifiez que l'icône PadRemote est bien près de l'horloge. Si elle n'y est pas, relancez `Demarrer_PadRemote.bat` et activez `Demarrage_auto_activer.bat`. Le journal (clic droit sur l'icône → Ouvrir le journal) indique ce qui s'est passé.
+- **Clics sans effet dans certaines fenêtres** (Gestionnaire des tâches, apps lancées en administrateur) : Windows empêche une application normale de contrôler une application administrateur. Quittez PadRemote, puis relancez `Demarrer_PadRemote.bat` avec clic droit → *Exécuter en tant qu'administrateur*.
+- **Rien sur l'écran de verrouillage** : installez le service avec `Installer_deverrouillage.bat`.
 
 ## Configuration du serveur (`server/config.json`, non publié)
 
@@ -114,6 +140,9 @@ ios/                          app iPhone (SwiftUI + UIKit), projet XcodeGen (pro
 server/padremote.py           serveur Bluetooth (bleak) : appairage, commandes
 server/wininput.py            injection souris/clavier (SendInput via ctypes)
 server/gamepad.py             manette Xbox 360 virtuelle (ViGEmBus)
+server/tray.py                icône près de l'horloge (menu, notifications)
+server/lockpipe.py            relais vers le service de déverrouillage
+server/lock/PadRemoteLock.cs  service Windows de l'écran de verrouillage (C#, compilé à l'installation)
 server/vigem/                 ViGEmClient.dll (licence MIT)
 Installer.bat                 installe le module Bluetooth Python
 Demarrer_PadRemote.bat        lance le serveur
