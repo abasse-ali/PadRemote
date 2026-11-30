@@ -513,8 +513,10 @@ def main():
     ap = argparse.ArgumentParser(description="PadRemote - serveur PC (Bluetooth)")
     ap.add_argument("--new-pin", action="store_true", help="nouveau code PIN (les iPhone devront être réappairés)")
     ap.add_argument("--no-tray", action="store_true", help="sans icône près de l'horloge")
-    ap.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)  # compatibilité
+    ap.add_argument("--quiet", action="store_true", help="sans notification au lancement (démarrage avec Windows)")
+    ap.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)  # ancien nom de --quiet
     args = ap.parse_args()
+    args.quiet = args.quiet or args.no_browser
 
     if _already_running():
         log("PadRemote tourne déjà : nouvelle instance ignorée.")
@@ -547,6 +549,11 @@ def main():
             TRAY.pin = CONFIG["pin"]
             if not TRAY.start():
                 TRAY = None
+            elif not args.quiet:
+                # Pas de fenêtre : une notification confirme que PadRemote est bien lancé
+                TRAY.notify("PadRemote est lancé",
+                            f"Il fonctionne en arrière-plan (icône près de l'horloge). "
+                            f"Code PIN d'appairage : {CONFIG['pin']}")
         try:
             await main_loop()
         finally:

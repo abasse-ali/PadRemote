@@ -24,7 +24,8 @@ $server = Join-Path (Split-Path $PSScriptRoot) 'server\padremote.py'
 $shell = New-Object -ComObject WScript.Shell
 $s = $shell.CreateShortcut($lnk)
 $s.TargetPath = $pyw
-$s.Arguments = "`"$server`" --no-browser"
+$s.Arguments = "`"$server`" --quiet"
+$s.IconLocation = Join-Path (Split-Path $server) 'padremote.ico'
 $s.WorkingDirectory = Split-Path $server
 $s.Description = 'PadRemote - serveur pour iPhone'
 $s.Save()

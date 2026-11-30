@@ -1,5 +1,6 @@
 @echo off
-REM Lance PadRemote en arrière-plan (icône près de l'horloge, aucune fenêtre à garder ouverte).
+REM Lance PadRemote en arrière-plan puis se ferme aussitôt (aucune fenêtre ne reste ouverte).
+REM Encore plus simple : double-cliquez sur PadRemote.pyw (aucune fenêtre du tout).
 cd /d "%~dp0"
 
 set "PYW="
@@ -14,3 +15,4 @@ if not defined PYW (
 )
 
 start "" "%PYW%" "%~dp0server\padremote.py" %*
+exit

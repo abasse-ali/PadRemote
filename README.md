@@ -16,7 +16,7 @@ iOS interdit aux apps de se présenter comme une vraie souris, un clavier ou une
 
 1. Double-cliquez sur `Installer.bat` : il installe le module Bluetooth Python (`bleak`).
 2. Pour la manette, le pilote **ViGEmBus** doit être installé (https://github.com/nefarius/ViGEmBus/releases). `Installer.bat` indique s'il est présent.
-3. Lancez `Demarrer_PadRemote.bat`. Le serveur tourne **en arrière-plan, sans fenêtre** : son icône apparaît près de l'horloge (flèche ^). Le Bluetooth du PC doit être activé.
+3. Double-cliquez sur **`PadRemote.pyw`** : PadRemote démarre **sans aucune fenêtre**. Une notification confirme le lancement, et son icône apparaît près de l'horloge (flèche ^). `Demarrer_PadRemote.bat` fait la même chose, mais affiche une fenêtre noire pendant un instant. Le Bluetooth du PC doit être activé.
    - Clic droit sur l'icône : état, **code PIN d'appairage**, journal, **Quitter**. Double-clic : afficher le code PIN.
    - Un seul serveur tourne à la fois : relancer le .bat ne crée pas de doublon.
 4. Recommandé : `Demarrage_auto_activer.bat`, pour lancer PadRemote à chaque ouverture de session Windows.
