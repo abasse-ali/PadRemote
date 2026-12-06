@@ -21,7 +21,7 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
 LOG_PATH = APP_DIR / "padremote.log"
-VERSION = "2.1"
+VERSION = "2.5"
 
 # Journal : toujours dans padremote.log (1 Mo max), et aussi dans la console s'il y en a une.
 try:
