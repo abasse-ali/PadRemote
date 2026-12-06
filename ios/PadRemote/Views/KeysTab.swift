@@ -34,14 +34,48 @@ struct KeysTab: View {
     ]
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                VStack(spacing: 10) {
-                    TextField("Écrivez ou dictez ici, puis envoyez au PC…", text: $compose, axis: .vertical)
-                        .lineLimit(3...8)
-                        .focused($composeFocused)
-                        .padding(.horizontal, 6)
-                        .padding(.top, 6)
+                VStack(spacing: 8) {
+                    // Hauteur fixe : un long texte défile DANS la zone (le curseur reste visible)
+                    // au lieu d'agrandir la zone et de passer sous le clavier de l'iPhone.
+                    ZStack(alignment: .topLeading) {
+                        TextEditor(text: $compose)
+                            .focused($composeFocused)
+                            .font(.system(size: 16))
+                            .scrollContentBackground(.hidden)
+                            .padding(.trailing, compose.isEmpty ? 0 : 28)
+                            .frame(height: composeFocused ? 150 : 104)
+                        if compose.isEmpty {
+                            Text("Écrivez ou dictez ici, puis envoyez au PC…")
+                                .font(.system(size: 16))
+                                .foregroundStyle(Theme.muted)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 8)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if !compose.isEmpty {
+                            Button {
+                                compose = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            .accessibilityLabel("Effacer le texte")
+                            .padding(.top, 4)
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.2), value: composeFocused)
+                    if !compose.isEmpty {
+                        Text("\(compose.count) caractère\(compose.count > 1 ? "s" : "")")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                     HStack(spacing: 8) {
                         KeyButton(title: "Envoyer", look: .cap(fill: Theme.surface3)) { sendCompose("") }
                         KeyButton(title: "Envoyer + ⏎", look: .cap(fill: Theme.surface3)) { sendCompose("\n") }
@@ -54,6 +88,7 @@ struct KeysTab: View {
                 }
                 .card()
                 .padding(.top, 6)
+                .id("compose")
 
                 SectionTitle(title: "Modificateurs", note: "1 toucher = une fois · 2 = verrouillé")
                 HStack(spacing: 8) {
@@ -101,6 +136,13 @@ struct KeysTab: View {
             .padding(.bottom, 24)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onChange(of: composeFocused) { _, focused in
+            // Zone de texte en haut de l'écran pendant la saisie : jamais cachée par le clavier
+            if focused {
+                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("compose", anchor: .top) }
+            }
+        }
+        }
     }
 
     private func sendCompose(_ suffix: String) {
