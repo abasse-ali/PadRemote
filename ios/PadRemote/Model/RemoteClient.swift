@@ -477,17 +477,12 @@ final class RemoteClient: ObservableObject {
         }
     }
 
-    /// Écran de verrouillage : un clic fait apparaître le champ, puis on tape le code et Entrée.
-    /// Nécessite le service de déverrouillage sur le PC. Le code n'est jamais enregistré.
+    /// Écran de verrouillage : le PC fait apparaître le champ, tape le code, valide puis dit si
+    /// la session s'est ouverte. Nécessite le service de déverrouillage. Le code n'est jamais enregistré.
     func unlock(_ secret: String) {
         guard !secret.isEmpty else { return }
-        click("l")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-            guard let self = self else { return }
-            self.text(secret)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                self?.key("enter")
-            }
+        if sendChunked(Wire.unlock, Array(secret.utf8)) {
+            showToast("Déverrouillage en cours…")
         }
     }
 

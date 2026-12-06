@@ -185,7 +185,7 @@ struct ShortcutsTab: View {
         case .some(false):
             return "Ce PC ne pourra pas être rallumé depuis l’iPhone (sa carte Wi-Fi ne le permet pas) : il faudra le toucher, ou le brancher en Ethernet. Pour seulement éteindre l’écran, utilisez « Éteindre l’écran »."
         case .some(true):
-            return "Pour le rallumer : « Allumer le PC », avec l’iPhone sur le même réseau que lui."
+            return "Pour le rallumer : « Allumer le PC », avec l’iPhone sur le même Wi-Fi, dans les 15 minutes environ (ensuite Windows passe en veille prolongée et coupe le Wi-Fi)."
         case .none:
             return "Le réveil à distance dépend du PC (souvent seulement avec un câble Ethernet)."
         }

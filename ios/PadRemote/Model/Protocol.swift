@@ -20,6 +20,7 @@ enum Wire {
     static let text: UInt8 = 0x0A
     static let power: UInt8 = 0x0B
     static let url: UInt8 = 0x0C
+    static let unlock: UInt8 = 0x0D // code de l'écran de verrouillage (le PC gère le rythme)
     static let pad: UInt8 = 0x10
     static let padOn: UInt8 = 0x11
     static let padOff: UInt8 = 0x12

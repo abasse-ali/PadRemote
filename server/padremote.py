@@ -62,6 +62,7 @@ RX_UUID = "7a1e0003-5d2c-4b8f-9e3a-2c9f0b6d1a01"  # PC -> iPhone (écritures)
 # Messages iPhone -> PC : [type][données]
 M_MOVE, M_SCROLL, M_CLICK, M_BDOWN, M_BUP, M_ZOOM = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06
 M_KEY, M_KDOWN, M_KUP, M_TEXT, M_POWER, M_URL = 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C
+M_UNLOCK = 0x0D  # code de l'écran de verrouillage (jamais enregistré ni journalisé)
 M_PAD, M_PAD_ON, M_PAD_OFF = 0x10, 0x11, 0x12
 M_AUTH_PIN, M_AUTH_TOKEN, M_PING = 0x20, 0x21, 0x30
 # Messages PC -> iPhone : [type][drapeaux : bit0 = suite][données]
@@ -226,6 +227,8 @@ class Session:
         self.pad = None
         self.text_buf = bytearray()
         self.url_buf = bytearray()
+        self.unlock_buf = bytearray()
+        self.unlocking = False
         self.last_rumble = (0, 0)
         self.fast_link = None  # à garder en vie : sinon Windows annule la demande
         self.failed = False  # l'app ne répond plus (fermée, relancée, hors de portée)
@@ -327,6 +330,14 @@ class Session:
                 ok = open_url(self.url_buf.decode("utf-8", "replace"))
                 self.url_buf.clear()
                 self.info("Page ouverte sur le PC." if ok else "Adresse invalide.")
+        elif t == M_UNLOCK:
+            self.unlock_buf += d[2:]
+            if len(self.unlock_buf) > 512:
+                self.unlock_buf.clear()
+            elif not d[1] & 1:
+                secret = self.unlock_buf.decode("utf-8", "replace")
+                self.unlock_buf.clear()
+                self.unlock(secret)
         elif t == M_POWER:
             self.power(d[1:].decode("ascii", "replace"))
         elif t == M_PAD:
@@ -380,6 +391,41 @@ class Session:
         self.send(R_PCINFO, json.dumps(info).encode("utf-8"))
 
     # ------------------------------------------------------------- actions
+    def unlock(self, secret):
+        """Déverrouille l'écran de verrouillage : afficher le champ, effacer, taper le code, valider."""
+        if self.unlocking:
+            return
+        if not lockpipe.session_locked():
+            self.info("Le PC n'est pas verrouillé.")
+            return
+        self.unlocking = True
+        log(f"Déverrouillage demandé depuis l'iPhone (code de {len(secret)} caractères).")
+
+        def run():
+            c = wininput.Controller()
+            try:
+                c.click("l")  # fait disparaître l'image de l'écran de verrouillage
+                time.sleep(1.6)  # le champ du code PIN met un instant à apparaître
+                c.key("backspace", n=12)  # efface un éventuel reste de saisie
+                time.sleep(0.2)
+                c.text(secret)
+                time.sleep(0.4)
+                c.key("enter")
+                for _ in range(30):  # jusqu'à 6 s pour que Windows ouvre la session
+                    time.sleep(0.2)
+                    lockpipe._cache[0] = 0.0
+                    if not lockpipe.session_locked():
+                        break
+                ok = not lockpipe.session_locked()
+            finally:
+                self.unlocking = False
+            log("Déverrouillage : " + ("réussi." if ok else "échec, la session est toujours verrouillée."))
+            self.loop.call_soon_threadsafe(
+                self.info, "PC déverrouillé." if ok else
+                "Le PC est toujours verrouillé. Vérifiez le code PIN, puis réessayez.")
+
+        threading.Thread(target=run, name="unlock", daemon=True).start()
+
     def power(self, action):
         # Écran : pas de vraie extinction (elle mettrait le PC en veille, hors de portée de l'iPhone)
         if action == "display_off":

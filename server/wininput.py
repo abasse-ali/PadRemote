@@ -155,6 +155,10 @@ def _unicode_events(ch):
 
 def _char_key_events(ch):
     """Le caractère sous forme de vraies touches (disposition du clavier), ou None."""
+    if "0" <= ch <= "9":
+        # Chiffres (code PIN) : pavé numérique, identique en AZERTY et en QWERTY et sans Maj.
+        vk = 0x60 + int(ch)  # VK_NUMPAD0..9
+        return [_vk_event(vk), _vk_event(vk, up=True)]
     res = user32.VkKeyScanExW(ch, _foreground_layout())
     if res == -1:
         return None
@@ -309,6 +313,17 @@ class Controller:
 POWER_ACTIONS = ("lock", "display_off", "sleep", "restart", "shutdown", "logoff")
 
 
+def modern_standby():
+    """True si le PC utilise la veille moderne (S0 faible consommation) sans veille classique S3."""
+    caps = (ctypes.c_ubyte * 128)()  # SYSTEM_POWER_CAPABILITIES
+    try:
+        if not ctypes.WinDLL("powrprof").GetPwrCapabilities(ctypes.byref(caps)):
+            return False
+    except OSError:
+        return False
+    return bool(caps[20]) and not caps[5]  # AoAc présent, SystemS3 absent
+
+
 def power(action):
     if action == "lock":
         user32.LockWorkStation()
@@ -316,7 +331,13 @@ def power(action):
         # HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2 = éteint
         user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)
     elif action == "sleep":
-        ctypes.WinDLL("powrprof").SetSuspendState(False, False, False)
+        if modern_standby():
+            # PC à veille moderne (sans veille classique S3) : SetSuspendState l'éteindrait en réalité
+            # (veille prolongée / arrêt, Wi-Fi coupé). Éteindre l'écran le met en veille moderne,
+            # comme fermer le capot : le Wi-Fi reste connecté et « Allumer le PC » peut le réveiller.
+            user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)
+        else:
+            ctypes.WinDLL("powrprof").SetSuspendState(False, False, False)
     elif action == "restart":
         subprocess.Popen(["shutdown", "/r", "/t", "0"])
     elif action == "shutdown":

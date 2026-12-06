@@ -28,6 +28,12 @@ powercfg /setacvalueindex SCHEME_CURRENT SUB_NONE CONNECTIVITYINSTANDBY 1
 powercfg /setactive SCHEME_CURRENT
 Write-Host 'Connectivite reseau en veille : activee (secteur et batterie).'
 
+# Ecran de verrouillage allume 3 min (au lieu de 30 s) : sinon le PC se met en veille et l'iPhone ne peut plus le deverrouiller
+powercfg /setacvalueindex SCHEME_CURRENT SUB_VIDEO VIDEOCONLOCK 180
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_VIDEO VIDEOCONLOCK 180
+powercfg /setactive SCHEME_CURRENT
+Write-Host 'Ecran de verrouillage : extinction apres 3 minutes.'
+
 Write-Host ''
 Write-Host 'Note : le reglage du pilote (motif reseau) est pris en compte au prochain redemarrage du PC.'
 Write-Host ''
