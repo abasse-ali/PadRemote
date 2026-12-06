@@ -47,7 +47,11 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: client.toast)
-        .onAppear { client.padVibration = settings.padVibration }
+        .onAppear {
+            client.padVibration = settings.padVibration
+            client.autoFaceID = settings.autoFaceID
+        }
+        .onChange(of: settings.autoFaceID) { _, on in client.autoFaceID = on }
         .onChange(of: scenePhase) { _, phase in client.scenePhaseChanged(phase) }
     }
 }

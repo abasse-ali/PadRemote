@@ -64,6 +64,8 @@ final class AppSettings: ObservableObject {
     @Published var airMouse: Bool { didSet { Self.store.set(airMouse, forKey: "airMouse") } }
     @Published var airSens: Double { didSet { Self.store.set(airSens, forKey: "airSens") } }
     @Published var airAlways: Bool { didSet { Self.store.set(airAlways, forKey: "airAlways") } }
+    /// Face ID proposé automatiquement à l'ouverture de l'app quand le PC est verrouillé.
+    @Published var autoFaceID: Bool { didSet { Self.store.set(autoFaceID, forKey: "autoFaceID") } }
 
     init() {
         let d = Self.store
@@ -71,7 +73,7 @@ final class AppSettings: ObservableObject {
             "sens": 1.5, "accel": 0.6, "tap": true, "longpress": false, "scroll": 1.0,
             "natural": true, "smooth": true, "inertia": true, "strip": true, "haptic": true,
             "padGyro": false, "padGyroSens": 1.0, "padVibration": true, "padGyroInvert": false,
-            "airMouse": false, "airSens": 1.0, "airAlways": false,
+            "airMouse": false, "airSens": 1.0, "airAlways": false, "autoFaceID": true,
         ])
         sens = d.double(forKey: "sens")
         accel = d.double(forKey: "accel")
@@ -90,6 +92,7 @@ final class AppSettings: ObservableObject {
         airMouse = d.bool(forKey: "airMouse")
         airSens = d.double(forKey: "airSens")
         airAlways = d.bool(forKey: "airAlways")
+        autoFaceID = d.bool(forKey: "autoFaceID")
         Haptics.enabled = haptics
     }
 }

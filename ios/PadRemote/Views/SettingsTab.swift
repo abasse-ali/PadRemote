@@ -43,6 +43,19 @@ struct SettingsTab: View {
             }
 
             Section {
+                Toggle("Face ID automatique quand le PC est verrouillé", isOn: $settings.autoFaceID)
+                if client.hasSavedUnlockCode {
+                    Button("Oublier le code PIN Windows enregistré", role: .destructive) {
+                        client.forgetUnlockCode()
+                    }
+                }
+            } header: {
+                Text("Déverrouillage du PC")
+            } footer: {
+                Text("Votre code PIN Windows est saisi une seule fois, puis gardé dans le trousseau de cet iPhone, protégé par Face ID. Nécessite le service de déverrouillage sur le PC.")
+            }
+
+            Section {
                 Toggle("Activer l’Air Mouse", isOn: $settings.airMouse)
                 SliderRow(title: "Sensibilité", value: $settings.airSens, range: 0.3...3, step: 0.1) {
                     String(format: "%.1f×", $0)
@@ -104,7 +117,7 @@ struct SettingsTab: View {
             Section {
                 EmptyView()
             } footer: {
-                Text("PadRemote 2.4 · Bluetooth · le serveur doit tourner sur le PC (Demarrer_PadRemote.bat).")
+                Text("PadRemote 2.5 · Bluetooth · le serveur doit tourner sur le PC (Demarrer_PadRemote.bat).")
                     .frame(maxWidth: .infinity)
                     .multilineTextAlignment(.center)
             }

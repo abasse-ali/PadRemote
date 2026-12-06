@@ -24,7 +24,12 @@ final class RemoteClient: ObservableObject {
     @Published var selectedTab = 0
     @Published var showPairing: Bool
     @Published var showSettings = false
+    @Published private(set) var pcLocked = false
+    @Published var askUnlockPin = false
+    @Published private(set) var unlockPinError: String?
+    @Published private(set) var hasSavedUnlockCode = false
     var padVibration = true
+    var autoFaceID = true
 
     private let link = BluetoothLink()
     private let rumbler = Rumbler()
@@ -45,6 +50,10 @@ final class RemoteClient: ObservableObject {
     private var lastReceived = Date()
     private let wifiMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private var onWifi = true
+    private var offerFaceID = true // proposer Face ID à la prochaine info « PC verrouillé »
+    private var faceIDInProgress = false
+    private var pendingSecret: String?
+    private var pendingFromVault = false
 
     init() {
         showPairing = PCStore.load().isEmpty
@@ -118,6 +127,12 @@ final class RemoteClient: ObservableObject {
         switch phase {
         case .active:
             link.setAdvertising(active == nil || showPairing)
+            // Retour dans l'app alors que le PC est verrouillé : Face ID directement.
+            if status == .online && pcLocked && autoFaceID {
+                unlockWithFaceID(auto: true)
+            } else {
+                offerFaceID = true
+            }
         case .background:
             releaseMods()
             if gamepadActive, status == .online, let id = active {
@@ -164,6 +179,7 @@ final class RemoteClient: ObservableObject {
         pingTimer?.invalidate()
         pingTimer = nil
         latency = nil
+        pcLocked = false
         rumbler.stop()
         mods = mods.mapValues { _ in 0 }
         pendingX = 0
@@ -218,6 +234,8 @@ final class RemoteClient: ObservableObject {
             link.setAdvertising(false)
             startPing()
             if gamepadActive { link.send(Data([Wire.padOn]), to: id) }
+            offerFaceID = true // si le PC est verrouillé, Face ID sera proposé tout de suite
+            refreshVaultState()
 
         case Wire.authFail:
             guard id == active else { return }
@@ -246,6 +264,23 @@ final class RemoteClient: ObservableObject {
 
         case Wire.info:
             showToast(String(decoding: p, as: UTF8.self))
+
+        case Wire.lockState:
+            guard id == active else { return }
+            let locked = (p.first ?? 0) != 0
+            pcLocked = locked
+            if locked && offerFaceID && autoFaceID {
+                offerFaceID = false
+                unlockWithFaceID(auto: true)
+            }
+            if !locked {
+                offerFaceID = false
+                askUnlockPin = false
+            }
+
+        case Wire.unlockResult:
+            guard id == active else { return }
+            unlockResult((p.first ?? 0) != 0)
 
         case Wire.heartbeat:
             // Un PC déjà appairé est toujours là alors qu'on l'avait perdu : on se réauthentifie.
@@ -477,13 +512,79 @@ final class RemoteClient: ObservableObject {
         }
     }
 
-    /// Écran de verrouillage : le PC fait apparaître le champ, tape le code, valide puis dit si
-    /// la session s'est ouverte. Nécessite le service de déverrouillage. Le code n'est jamais enregistré.
-    func unlock(_ secret: String) {
+    // MARK: - Déverrouillage avec Face ID
+
+    /// Nom sous lequel le code PIN Windows de ce PC est rangé dans le trousseau.
+    private var vaultKey: String? {
+        let name = serverName.isEmpty ? (currentPC?.name ?? "") : serverName
+        return name.isEmpty ? nil : name
+    }
+
+    private func refreshVaultState() {
+        hasSavedUnlockCode = vaultKey.map { UnlockVault.has($0) } ?? false
+    }
+
+    /// Face ID, puis envoi du code enregistré. Sans code enregistré : saisie (une seule fois).
+    func unlockWithFaceID(auto: Bool = false) {
+        guard status == .online, let key = vaultKey else {
+            if !auto { offlineToast() }
+            return
+        }
+        guard !faceIDInProgress else { return }
+        guard UnlockVault.has(key) else {
+            unlockPinError = nil
+            askUnlockPin = true
+            return
+        }
+        faceIDInProgress = true
+        UnlockVault.read(key, reason: "Déverrouiller \(key)") { [weak self] secret in
+            guard let self = self else { return }
+            self.faceIDInProgress = false
+            if let secret = secret {
+                self.sendUnlock(secret, fromVault: true)
+            } else if !auto {
+                // Face ID annulé ou indisponible : saisie manuelle
+                self.unlockPinError = nil
+                self.askUnlockPin = true
+            }
+        }
+    }
+
+    /// Code saisi à la main : il sera enregistré (protégé par Face ID) si le PC l'accepte.
+    func submitUnlockPin(_ secret: String) {
         guard !secret.isEmpty else { return }
+        sendUnlock(secret, fromVault: false)
+    }
+
+    func forgetUnlockCode() {
+        if let key = vaultKey { UnlockVault.delete(key) }
+        refreshVaultState()
+    }
+
+    private func sendUnlock(_ secret: String, fromVault: Bool) {
+        pendingSecret = secret
+        pendingFromVault = fromVault
         if sendChunked(Wire.unlock, Array(secret.utf8)) {
             showToast("Déverrouillage en cours…")
         }
+    }
+
+    private func unlockResult(_ ok: Bool) {
+        let key = vaultKey
+        if ok {
+            if let secret = pendingSecret, !pendingFromVault, let key = key {
+                UnlockVault.save(secret, for: key)
+                showToast("PC déverrouillé. Code enregistré : la prochaine fois, Face ID suffira.")
+            } else {
+                showToast("PC déverrouillé")
+            }
+        } else {
+            if pendingFromVault, let key = key { UnlockVault.delete(key) } // code Windows changé
+            unlockPinError = "Le PC a refusé ce code. Entrez votre code PIN Windows."
+            askUnlockPin = true
+        }
+        pendingSecret = nil
+        refreshVaultState()
     }
 
     func power(_ action: String) {

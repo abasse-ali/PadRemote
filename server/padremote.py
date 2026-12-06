@@ -68,6 +68,8 @@ M_AUTH_PIN, M_AUTH_TOKEN, M_PING = 0x20, 0x21, 0x30
 # Messages PC -> iPhone : [type][drapeaux : bit0 = suite][données]
 R_HELLO, R_AUTH_OK, R_AUTH_FAIL, R_RUMBLE, R_INFO, R_PONG, R_PCINFO = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87
 R_HEARTBEAT = 0x88  # toutes les 2 s : vérifie que l'app répond encore
+R_LOCKSTATE = 0x89  # [1] session Windows verrouillée / [0] déverrouillée
+R_UNLOCK_RESULT = 0x8A  # [1] déverrouillage réussi / [0] échec
 HEARTBEAT_EVERY = 2.0
 
 BUTTONS = {0: "l", 1: "r", 2: "m"}
@@ -229,6 +231,7 @@ class Session:
         self.url_buf = bytearray()
         self.unlock_buf = bytearray()
         self.unlocking = False
+        self.last_locked = None  # dernier état de verrouillage envoyé à l'app
         self.last_rumble = (0, 0)
         self.fast_link = None  # à garder en vie : sinon Windows annule la demande
         self.failed = False  # l'app ne répond plus (fermée, relancée, hors de portée)
@@ -389,14 +392,25 @@ class Session:
             "macs": list(WOL_MACS), "ips": lan_ips(), "wol_ok": WOL_STATE["ok"],
         }
         self.send(R_PCINFO, json.dumps(info).encode("utf-8"))
+        self.report_lock_state(force=True)
 
     # ------------------------------------------------------------- actions
+    def report_lock_state(self, force=False):
+        """Prévient l'app quand la session Windows se verrouille ou se déverrouille."""
+        if not self.authed:
+            return
+        locked = lockpipe.session_locked()
+        if force or locked != self.last_locked:
+            self.last_locked = locked
+            self.send(R_LOCKSTATE, b"\x01" if locked else b"\x00")
+
     def unlock(self, secret):
         """Déverrouille l'écran de verrouillage : afficher le champ, effacer, taper le code, valider."""
         if self.unlocking:
             return
         if not lockpipe.session_locked():
             self.info("Le PC n'est pas verrouillé.")
+            self.report_lock_state(force=True)
             return
         self.unlocking = True
         log(f"Déverrouillage demandé depuis l'iPhone (code de {len(secret)} caractères).")
@@ -420,9 +434,7 @@ class Session:
             finally:
                 self.unlocking = False
             log("Déverrouillage : " + ("réussi." if ok else "échec, la session est toujours verrouillée."))
-            self.loop.call_soon_threadsafe(
-                self.info, "PC déverrouillé." if ok else
-                "Le PC est toujours verrouillé. Vérifiez le code PIN, puis réessayez.")
+            self.loop.call_soon_threadsafe(self.send, R_UNLOCK_RESULT, b"\x01" if ok else b"\x00")
 
         threading.Thread(target=run, name="unlock", daemon=True).start()
 
@@ -506,6 +518,7 @@ async def run_session(device):
                 set_status("iPhone connecté", notify="iPhone connecté")
             if session.failed:
                 return "lost"
+            session.report_lock_state()
             if loop.time() >= next_beat:
                 next_beat = loop.time() + HEARTBEAT_EVERY
                 session.send(R_HEARTBEAT)

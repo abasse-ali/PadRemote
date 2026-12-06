@@ -3,10 +3,32 @@ import SwiftUI
 struct MainView: View {
     @EnvironmentObject private var client: RemoteClient
     @EnvironmentObject private var settings: AppSettings
+    @State private var unlockCode = ""
 
     var body: some View {
         VStack(spacing: 0) {
             StatusHeader()
+            if client.status == .online && client.pcLocked {
+                Button {
+                    client.unlockWithFaceID()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "lock.fill")
+                        Text("PC verrouillé")
+                            .fontWeight(.semibold)
+                        Spacer()
+                        Label("Déverrouiller", systemImage: "faceid")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.accent.opacity(0.22)))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.accent.opacity(0.6), lineWidth: 1))
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 6)
+            }
             TabView(selection: $client.selectedTab) {
                 MouseTab()
                     .tabItem { Label("Souris", systemImage: "computermouse") }
@@ -40,6 +62,17 @@ struct MainView: View {
             .environmentObject(client)
             .environmentObject(settings)
             .preferredColorScheme(.dark)
+        }
+        .alert("Code PIN Windows", isPresented: $client.askUnlockPin) {
+            SecureField("Code PIN Windows", text: $unlockCode)
+            Button("Annuler", role: .cancel) { unlockCode = "" }
+            Button("Déverrouiller") {
+                client.submitUnlockPin(unlockCode)
+                unlockCode = ""
+            }
+        } message: {
+            Text(client.unlockPinError
+                 ?? "À saisir une seule fois : il sera gardé dans le trousseau de cet iPhone, protégé par Face ID.")
         }
     }
 }

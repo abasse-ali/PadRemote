@@ -37,6 +37,8 @@ enum Wire {
     static let pong: UInt8 = 0x86
     static let pcInfo: UInt8 = 0x87
     static let heartbeat: UInt8 = 0x88 // toutes les 2 s : le PC vérifie que l'app répond
+    static let lockState: UInt8 = 0x89 // [1] session Windows verrouillée / [0] déverrouillée
+    static let unlockResult: UInt8 = 0x8A // [1] déverrouillage réussi / [0] échec
 
     static func buttonCode(_ b: String) -> UInt8 {
         switch b {

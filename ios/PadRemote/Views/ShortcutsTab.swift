@@ -27,8 +27,6 @@ struct ShortcutsTab: View {
     @EnvironmentObject private var client: RemoteClient
     @State private var url = ""
     @State private var pendingPower: PowerAction?
-    @State private var askUnlock = false
-    @State private var unlockCode = ""
     @FocusState private var urlFocused: Bool
 
     private let three = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
@@ -130,10 +128,9 @@ struct ShortcutsTab: View {
                               look: .cap(height: 52, fill: Theme.ok.opacity(0.18), stroke: Theme.ok.opacity(0.6), fg: Theme.ok)) {
                         client.wake()
                     }
-                    KeyButton(title: "Déverrouiller", icon: "lock.open.fill",
+                    KeyButton(title: "Déverrouiller", icon: "faceid",
                               look: .cap(height: 52, fill: Theme.accent.opacity(0.18), stroke: Theme.accent.opacity(0.6), fg: .white)) {
-                        unlockCode = ""
-                        askUnlock = true
+                        client.unlockWithFaceID()
                     }
                 }
                 LazyVGrid(columns: three, spacing: 8) {
@@ -167,16 +164,6 @@ struct ShortcutsTab: View {
             if let p = pendingPower, p.action == "sleep" || p.action == "shutdown" {
                 Text(powerWarning)
             }
-        }
-        .alert("Déverrouiller le PC", isPresented: $askUnlock) {
-            SecureField("Code PIN ou mot de passe Windows", text: $unlockCode)
-            Button("Annuler", role: .cancel) { unlockCode = "" }
-            Button("Déverrouiller") {
-                client.unlock(unlockCode)
-                unlockCode = ""
-            }
-        } message: {
-            Text("Le code est tapé sur l’écran de verrouillage du PC (service de déverrouillage requis). Il n’est pas enregistré.")
         }
     }
 

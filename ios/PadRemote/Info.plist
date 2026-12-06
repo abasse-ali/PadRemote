@@ -26,6 +26,8 @@
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>PadRemote utilise le Bluetooth pour se connecter à votre PC et le contrôler (souris, clavier, manette).</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>PadRemote utilise Face ID pour déverrouiller votre PC sans retaper votre code PIN Windows.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>PadRemote envoie le signal « Allumer le PC » sur votre réseau Wi-Fi local.</string>
 	<key>UIApplicationSceneManifest</key>
